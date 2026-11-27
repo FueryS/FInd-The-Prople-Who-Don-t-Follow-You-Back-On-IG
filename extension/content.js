@@ -74,6 +74,7 @@
     countsTotal: 0,
     countsSucceeded: 0,
     countsFailed: 0,
+    countsDiagnostic: null,
     usedFallback: false,
     error: null,
   };
@@ -137,6 +138,7 @@
       countsTotal: state.countsTotal,
       countsSucceeded: state.countsSucceeded,
       countsFailed: state.countsFailed,
+      countsDiagnostic: state.countsDiagnostic,
       usedFallback: state.usedFallback,
       error: state.error,
     };
@@ -708,8 +710,9 @@
   ) {
     guard.validateProfileCountApiUrl(url);
 
-    const doFetch = async () =>
-      fetch(url, {
+    let response;
+    try {
+      response = await fetch(url, {
         method: "GET",
         credentials: "include",
         referrer: "https://www.instagram.com/",
@@ -717,10 +720,6 @@
         headers: buildApiHeaders(csrfToken, "*/*"),
         signal,
       });
-
-    let response;
-    try {
-      response = await doFetch();
     } catch (err) {
       if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
         throw err;
@@ -730,21 +729,7 @@
     updateWwwClaimFromResponse(response);
 
     if (response.status === 429) {
-      state.phase = `Rate limited checking @${expectedUsername}; waiting politely...`;
-      broadcastProgress();
-      await sleepAbortable(5000, signal);
-      try {
-        response = await doFetch();
-      } catch (err) {
-        if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
-          throw err;
-        }
-        return { ok: false, status: 0, rateLimited: true, counts: null };
-      }
-      updateWwwClaimFromResponse(response);
-      if (response.status === 429) {
-        return { ok: false, status: 429, rateLimited: true, counts: null };
-      }
+      return { ok: false, status: 429, rateLimited: true, counts: null };
     }
 
     if (response.type === "opaqueredirect" || !response.ok) {
@@ -816,6 +801,7 @@
           status: 0,
           redirected: false,
           rateLimited: false,
+          reason: `${credentialsMode}:network-error`,
           counts: null,
         };
       }
@@ -823,7 +809,7 @@
       if (response.status === 429) {
         state.phase = `Rate limited checking @${username}; waiting politely...`;
         broadcastProgress();
-        await sleepAbortable(5000, signal);
+        await sleepAbortable(4000, signal);
         try {
           response = await doFetch();
         } catch (err) {
@@ -835,6 +821,7 @@
             status: 0,
             redirected: false,
             rateLimited: true,
+            reason: `${credentialsMode}:429`,
             counts: null,
           };
         }
@@ -844,6 +831,7 @@
             status: 429,
             redirected: false,
             rateLimited: true,
+            reason: `${credentialsMode}:429`,
             counts: null,
           };
         }
@@ -852,9 +840,10 @@
       if (response.type === "opaqueredirect") {
         return {
           ok: false,
-          status: response.status || 0,
+          status: response.status || 302,
           redirected: true,
           rateLimited: false,
+          reason: `${credentialsMode}:redirect`,
           counts: null,
         };
       }
@@ -865,6 +854,7 @@
           status: response.status || 0,
           redirected: false,
           rateLimited: false,
+          reason: `${credentialsMode}:http-${response.status || 0}`,
           counts: null,
         };
       }
@@ -878,6 +868,7 @@
           status: response.status,
           redirected: false,
           rateLimited: false,
+          reason: `${credentialsMode}:non-html`,
           counts: null,
         };
       }
@@ -891,6 +882,7 @@
           status: response.status,
           redirected: false,
           rateLimited: false,
+          reason: `${credentialsMode}:read-error`,
           counts: null,
         };
       }
@@ -903,6 +895,7 @@
           status: response.status,
           redirected: false,
           rateLimited: false,
+          reason: `${credentialsMode}:no-count-in-html`,
           counts: null,
         };
       }
@@ -911,23 +904,12 @@
         status: response.status,
         redirected: false,
         rateLimited: false,
+        reason: null,
         counts,
       };
     };
 
-    const authed = await tryHtmlFetch("include");
-    if (authed.ok && authed.counts) {
-      return authed;
-    }
-
-    if (
-      (!endpointState || !endpointState.skipAnonHtml) &&
-      !authed.redirected &&
-      !authed.rateLimited &&
-      authed.status !== 401 &&
-      authed.status !== 403 &&
-      authed.status !== 404
-    ) {
+    if (!endpointState || !endpointState.skipAnonHtml) {
       const anon = await tryHtmlFetch("omit");
       if (anon.ok && anon.counts) {
         if (endpointState) {
@@ -942,9 +924,17 @@
           endpointState.skipAnonHtml = true;
         }
       }
-      return anon.rateLimited ? anon : authed;
+      if (anon.rateLimited) {
+        return anon;
+      }
+      const authed = await tryHtmlFetch("include");
+      if (authed.ok && authed.counts) {
+        return authed;
+      }
+      return anon.reason ? anon : authed;
     }
 
+    const authed = await tryHtmlFetch("include");
     return authed;
   }
 
@@ -971,7 +961,29 @@
     };
 
     let sawRateLimitOrBlock = false;
+    let lastReason = null;
 
+    // Tier 1: SSR HTML page (omit first -> fast, exact follower_count / meta count).
+    const htmlRes = await fetchCountFromHtmlPage(
+      guard,
+      username,
+      signal,
+      endpointState
+    );
+    if (htmlRes.ok && htmlRes.counts) {
+      if (endpointState) {
+        endpointState.consecutiveRateLimits = 0;
+      }
+      return htmlRes.counts;
+    }
+    if (htmlRes.reason) {
+      lastReason = htmlRes.reason;
+    }
+    if (htmlRes.rateLimited || htmlRes.redirected) {
+      sawRateLimitOrBlock = true;
+    }
+
+    // Tier 2: web_profile_info API (skip quickly if 404/429/403).
     if (!endpointState || !endpointState.skipWebInfo) {
       const webInfoUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
         username
@@ -992,19 +1004,25 @@
         return primary.counts;
       }
       mergePartial(primary.counts);
+      if (primary.status) {
+        lastReason = `web-info:${primary.status}`;
+      }
       if (primary.rateLimited) {
         sawRateLimitOrBlock = true;
       }
       if (endpointState && !endpointState.webInfoSucceeded) {
-        if (primary.status !== 404) {
-          endpointState.webInfoFailures += 1;
-        }
-        if (endpointState.webInfoFailures >= 3) {
+        endpointState.webInfoFailures += 1;
+        if (
+          primary.status === 404 ||
+          primary.status === 429 ||
+          endpointState.webInfoFailures >= 2
+        ) {
           endpointState.skipWebInfo = true;
         }
       }
     }
 
+    // Tier 3: users/<pk>/info/ API (if numeric pk known).
     const pk = userPkMap[username];
     if (
       pk &&
@@ -1028,41 +1046,27 @@
         return fallback.counts;
       }
       mergePartial(fallback.counts);
+      if (fallback.status) {
+        lastReason = `user-info:${fallback.status}`;
+      }
       if (fallback.rateLimited) {
         sawRateLimitOrBlock = true;
       }
       if (endpointState && !endpointState.userInfoSucceeded) {
-        if (fallback.status !== 404) {
-          endpointState.userInfoFailures += 1;
-        }
-        if (endpointState.userInfoFailures >= 3) {
+        endpointState.userInfoFailures += 1;
+        if (
+          fallback.status === 400 ||
+          fallback.status === 404 ||
+          fallback.status === 429 ||
+          endpointState.userInfoFailures >= 2
+        ) {
           endpointState.skipUserInfo = true;
         }
       }
     }
 
-    const htmlRes = await fetchCountFromHtmlPage(
-      guard,
-      username,
-      signal,
-      endpointState
-    );
-    if (htmlRes.ok && htmlRes.counts) {
-      if (endpointState) {
-        endpointState.consecutiveRateLimits = 0;
-      }
-      const resolved = { ...htmlRes.counts };
-      if (
-        resolved.isVerified === null &&
-        bestPartial &&
-        typeof bestPartial.isVerified === "boolean"
-      ) {
-        resolved.isVerified = bestPartial.isVerified;
-      }
-      return resolved;
-    }
-    if (htmlRes.rateLimited || htmlRes.redirected) {
-      sawRateLimitOrBlock = true;
+    if (endpointState && lastReason) {
+      endpointState.lastReason = lastReason;
     }
 
     if (endpointState && sawRateLimitOrBlock) {
@@ -1097,6 +1101,7 @@
     state.countsTotal = pending.length;
     state.countsSucceeded = 0;
     state.countsFailed = 0;
+    state.countsDiagnostic = null;
 
     if (pending.length === 0) {
       return;
@@ -1115,6 +1120,7 @@
       anonHtmlSucceeded: false,
       skipAnonHtml: false,
       consecutiveRateLimits: 0,
+      lastReason: null,
     };
 
     for (let idx = 0; idx < pending.length; idx += 1) {
@@ -1151,6 +1157,9 @@
           });
         }
       }
+      if (endpointState.lastReason) {
+        state.countsDiagnostic = endpointState.lastReason;
+      }
       state.countsChecked = idx + 1;
       broadcastProgress();
 
@@ -1164,7 +1173,7 @@
       }
 
       if (idx + 1 < pending.length) {
-        await sleepAbortable(randomDelayMs(800, 1400), signal);
+        await sleepAbortable(randomDelayMs(500, 950), signal);
       }
     }
   }
@@ -1201,6 +1210,7 @@
     state.countsTotal = 0;
     state.countsSucceeded = 0;
     state.countsFailed = 0;
+    state.countsDiagnostic = null;
     state.usedFallback = false;
     state.error = null;
     broadcastProgress();
@@ -1336,6 +1346,10 @@
     const excludeVerified = Boolean(options.excludeVerified);
     state.status = "scanning";
     state.error = null;
+    state.countsChecked = 0;
+    state.countsSucceeded = 0;
+    state.countsFailed = 0;
+    state.countsDiagnostic = null;
     state.phase = "Checking follower counts...";
     broadcastProgress();
 

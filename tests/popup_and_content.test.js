@@ -528,6 +528,15 @@ describe("content.js multi-tier follower count fetching & ScopeGuard", () => {
             '<html><head><link rel="canonical" href="https://www.instagram.com/0x_riq/"><meta name="description" content="54.2K Followers, 310 Following, 12 Posts - See Instagram photos and videos from Riq (@0x_riq)"></head></html>',
         };
       }
+      if (url === "https://www.instagram.com/small_friend/") {
+        return {
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Map([["content-type", "text/html"]]),
+          text: async () => "<html><head><title>Instagram</title></head><body></body></html>",
+        };
+      }
       if (url.includes("/api/v1/users/web_profile_info/?username=small_friend")) {
         return {
           ok: true,
@@ -653,19 +662,39 @@ describe("content.js multi-tier follower count fetching & ScopeGuard", () => {
         return { ok: false, status: 403, type: "basic", headers: new Map() };
       }
       if (/\/api\/v1\/users\/\d+\/info\//.test(url)) {
-        return { ok: false, status: 400, type: "basic", headers: new Map() };
+        return {
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            user: {
+              username: "u" + url.match(/users\/(\d+)\/info/)[1],
+              is_verified: false,
+              follower_count: 500,
+            },
+          }),
+        };
       }
       const match = /^https:\/\/www\.instagram\.com\/([a-z0-9._]+)\/$/.exec(url);
       if (match) {
         const uname = match[1];
-        const count = uname === "0x_riq" ? "54K" : "500";
+        if (uname === "0x_riq") {
+          return {
+            ok: true,
+            status: 200,
+            type: "basic",
+            headers: new Map([["content-type", "text/html"]]),
+            text: async () =>
+              `<html><head><link rel="canonical" href="https://www.instagram.com/0x_riq/"><meta name="description" content="54K Followers, 10 Following, 1 Posts - (@0x_riq)"></head></html>`,
+          };
+        }
         return {
           ok: true,
           status: 200,
           type: "basic",
           headers: new Map([["content-type", "text/html"]]),
-          text: async () =>
-            `<html><head><link rel="canonical" href="https://www.instagram.com/${uname}/"><meta name="description" content="${count} Followers, 10 Following, 1 Posts - (@${uname})"></head></html>`,
+          text: async () => "<html><head><title>Instagram</title></head><body></body></html>",
         };
       }
       throw new Error(`Unexpected URL: ${url}`);
@@ -692,7 +721,7 @@ describe("content.js multi-tier follower count fetching & ScopeGuard", () => {
     assert.equal(finalState.countsSucceeded, 4);
     assert.equal(finalState.userMeta["0x_riq"].followerCount, 54000);
     assert.equal(finalState.userMeta.u1.followerCount, 500);
-    // After 3 consecutive web_profile_info failures with 0 successes, 4th account skips web_profile_info
-    assert.equal(webInfoCalls, 3);
+    // After 2 consecutive web_profile_info failures with 0 successes, remaining accounts skip web_profile_info
+    assert.equal(webInfoCalls, 2);
   });
 });

@@ -55,6 +55,7 @@
     countsTotal: 0,
     countsSucceeded: 0,
     countsFailed: 0,
+    countsDiagnostic: null,
     usedFallback: false,
     error: null,
   };
@@ -236,12 +237,15 @@
         box.classList.add("is-aborted");
         elements.statusText.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} remaining). Click "Load counts" to finish.`;
       } else if (summary.stateKind === "lookup_failed") {
+        const diag = latestState.countsDiagnostic
+          ? ` (${latestState.countsDiagnostic})`
+          : "";
         if (summary.allFailed) {
           box.classList.add("is-error");
-          elements.statusText.textContent = `Follower count lookup failed (${summary.missingCount} failed). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is active.`;
+          elements.statusText.textContent = `Follower count lookup failed (${summary.missingCount} failed${diag}). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is active.`;
         } else {
           box.classList.add("is-aborted");
-          elements.statusText.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} lookup failed & hidden). Showing ${filtered.length} < ${summary.maxLimit.toLocaleString()}.`;
+          elements.statusText.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} lookup failed${diag} & hidden). Showing ${filtered.length} < ${summary.maxLimit.toLocaleString()}.`;
         }
       } else if (summary.stateKind === "loaded_and_filtered") {
         box.classList.add("is-success");
@@ -311,11 +315,17 @@
       } else if (summary.stateKind === "not_loaded") {
         elements.emptyState.textContent = `Follower counts are not loaded yet (${summary.missingCount} unchecked). Unverified accounts stay hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Load counts" or clear the limit.`;
       } else if (summary.stateKind === "incomplete") {
-        elements.emptyState.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} remaining; none under ${summary.maxLimit.toLocaleString()} so far). Click "Load counts" or clear the limit.`;
+        elements.emptyState.textContent =
+          summary.loadedCount === 0
+            ? `0 of ${summary.relevantCount} counts loaded yet (${summary.missingCount} remaining). Click "Load counts" or clear the limit.`
+            : `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} remaining; none under ${summary.maxLimit.toLocaleString()} so far). Click "Load counts" or clear the limit.`;
       } else if (summary.stateKind === "lookup_failed") {
+        const diag = latestState.countsDiagnostic
+          ? ` [${latestState.countsDiagnostic}]`
+          : "";
         elements.emptyState.textContent = summary.allFailed
-          ? `Follower count lookup failed (${summary.missingCount} failed). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Retry counts" or clear the limit.`
-          : `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (none under ${summary.maxLimit.toLocaleString()}); ${summary.missingCount} lookup failed and stay hidden. Click "Retry counts" or clear the limit.`;
+          ? `Follower count lookup failed (${summary.missingCount} failed${diag}). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Retry counts" or clear the limit.`
+          : `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (none under ${summary.maxLimit.toLocaleString()}); ${summary.missingCount} lookup failed${diag} and stay hidden. Click "Retry counts" or clear the limit.`;
       } else if (summary.stateKind === "loaded_and_filtered") {
         elements.emptyState.textContent = elements.searchInput.value.trim()
           ? `No matching usernames have fewer than ${summary.maxLimit.toLocaleString()} followers.`
