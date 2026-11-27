@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const {
   normalizeUsernameSet,
   compareFollowersAndFollowing,
+  filterNonFollowers,
   formatExportJson,
   formatExportCsv,
   formatExportTxt,
@@ -117,5 +118,48 @@ describe("username-only export formatters", () => {
     const empty = compareFollowersAndFollowing(["a"], ["a"]);
     assert.equal(formatExportCsv(empty), "username\n");
     assert.equal(formatExportTxt(empty), "");
+  });
+});
+
+describe("filterNonFollowers", () => {
+  const nonFollowers = ["big_celeb", "micro_creator", "small_friend", "exact_limit", "unknown_user"];
+  const userMeta = {
+    big_celeb: { isVerified: true, followerCount: 500000 },
+    micro_creator: { isVerified: true, followerCount: 800 },
+    small_friend: { isVerified: false, followerCount: 250 },
+    exact_limit: { isVerified: false, followerCount: 1000 },
+    unknown_user: { isVerified: false, followerCount: null },
+  };
+
+  it("filters strictly less than maxFollowers", () => {
+    assert.deepEqual(
+      filterNonFollowers(nonFollowers, userMeta, { maxFollowers: 1000 }),
+      ["micro_creator", "small_friend"]
+    );
+  });
+
+  it("excludes verified accounts when excludeVerified is enabled", () => {
+    assert.deepEqual(
+      filterNonFollowers(nonFollowers, userMeta, { excludeVerified: true }),
+      ["small_friend", "exact_limit", "unknown_user"]
+    );
+  });
+
+  it("combines maxFollowers, excludeVerified, and searchQuery", () => {
+    assert.deepEqual(
+      filterNonFollowers(nonFollowers, userMeta, {
+        maxFollowers: 1000,
+        excludeVerified: true,
+      }),
+      ["small_friend"]
+    );
+    assert.deepEqual(
+      filterNonFollowers(nonFollowers, userMeta, {
+        maxFollowers: 1000,
+        excludeVerified: false,
+        searchQuery: "@micro",
+      }),
+      ["micro_creator"]
+    );
   });
 });

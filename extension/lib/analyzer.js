@@ -81,6 +81,60 @@
     };
   }
 
+  function filterNonFollowers(nonFollowers, userMeta = {}, filters = {}) {
+    const {
+      searchQuery = "",
+      maxFollowers = null,
+      excludeVerified = false,
+    } = filters || {};
+
+    const query = String(searchQuery || "")
+      .trim()
+      .replace(/^@+/, "")
+      .toLowerCase();
+
+    let maxLimit = null;
+    if (
+      maxFollowers !== null &&
+      maxFollowers !== undefined &&
+      String(maxFollowers).trim() !== ""
+    ) {
+      const parsed = Number(maxFollowers);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        maxLimit = parsed;
+      }
+    }
+
+    const metaMap = userMeta && typeof userMeta === "object" ? userMeta : {};
+    const filtered = [];
+
+    for (const uname of nonFollowers || []) {
+      if (typeof uname !== "string" || !uname) {
+        continue;
+      }
+      if (query && !uname.includes(query)) {
+        continue;
+      }
+      const meta = metaMap[uname] || null;
+      if (excludeVerified && meta && meta.isVerified === true) {
+        continue;
+      }
+      if (maxLimit !== null) {
+        if (
+          !meta ||
+          typeof meta.followerCount !== "number" ||
+          !Number.isFinite(meta.followerCount) ||
+          meta.followerCount >= maxLimit
+        ) {
+          continue;
+        }
+      }
+      filtered.push(uname);
+    }
+
+    return filtered;
+  }
+
   function escapeCsvCell(value) {
     const str = String(value ?? "");
     const safe = /^[=+\-@\t\r]/.test(str) ? "'" + str : str;
@@ -90,38 +144,47 @@
     return safe;
   }
 
-  function formatExportJson(result) {
+  function resolveExportList(result, options = {}) {
+    if (options && Array.isArray(options.usernames)) {
+      return options.usernames;
+    }
+    return result.nonFollowers || [];
+  }
+
+  function formatExportJson(result, options = {}) {
+    const list = resolveExportList(result, options);
     const payload = {
       username: result.ownUsername ?? null,
       counts: {
         following: result.counts?.following ?? (result.following || []).length,
         followers: result.counts?.followers ?? (result.followers || []).length,
-        non_followers:
-          result.counts?.nonFollowers ?? (result.nonFollowers || []).length,
+        non_followers: list.length,
         mutuals: result.counts?.mutuals ?? (result.mutuals || []).length,
         fans: result.counts?.fans ?? (result.fans || []).length,
       },
-      non_followers: [...(result.nonFollowers || [])],
+      non_followers: [...list],
     };
     return JSON.stringify(payload, null, 2) + "\n";
   }
 
-  function formatExportCsv(result) {
+  function formatExportCsv(result, options = {}) {
+    const list = resolveExportList(result, options);
     const lines = ["username"];
-    for (const uname of result.nonFollowers || []) {
+    for (const uname of list) {
       lines.push(escapeCsvCell(uname));
     }
     return lines.join("\n") + "\n";
   }
 
-  function formatExportTxt(result) {
-    const list = result.nonFollowers || [];
+  function formatExportTxt(result, options = {}) {
+    const list = resolveExportList(result, options);
     return list.length > 0 ? list.join("\n") + "\n" : "";
   }
 
   return {
     normalizeUsernameSet,
     compareFollowersAndFollowing,
+    filterNonFollowers,
     formatExportJson,
     formatExportCsv,
     formatExportTxt,

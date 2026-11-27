@@ -8,7 +8,7 @@ Find Instagram accounts you follow that do not follow you back — locally insid
 - **On-demand execution**: `content.js` is injected only when you click **Scan** on `https://www.instagram.com`.
 - **Strict scope (`extension/lib/privacy.js`)**: Reads only `ds_user_id` and `csrftoken` cookies (plus optional `<nav>` handle) and validates every request via `ScopeGuard` so only your own `/api/v1/friendships/<own_user_id>/{followers,following}/` endpoints (or your own profile's followers/following dialogs) are accessed.
 - **No access to chats or other profiles**: Explicitly blocks `/direct/` (chats/DMs), `/explore/`, `/reels/`, `/stories/`, `/p/`, `/accounts/`, and other users' profiles.
-- **Usernames only**: Extracts, compares, displays, and exports **only normalized usernames** (`following - followers`). Bios, full names, profile pictures, posts, stories, and messages are never collected or stored.
+- **Usernames only**: Extracts, compares, displays, and exports **only normalized usernames** (`following - followers`), with optional filters for **Followers &lt; N** (follower count strictly below a threshold) and **Exclude verified** accounts. Bios, full names, profile pictures, posts, stories, and messages are never collected or stored.
 
 ## Installation
 

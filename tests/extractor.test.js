@@ -9,7 +9,9 @@ const {
   extractUsernamesFromHtml,
   extractUsernamesFromDialogElement,
   extractUsernamesFromDomEntries,
+  extractUserMetaFromApiPayload,
   extractUsernamesFromApiPayload,
+  extractProfileCountsFromWebInfoPayload,
   extractOwnUsernameFromNavElement,
   extractOwnUsernameFromNavHtml,
 } = require("../extension/lib/extractor.js");
@@ -144,6 +146,59 @@ describe("extractUsernamesFromApiPayload", () => {
       usernames: [],
       nextMaxId: null,
     });
+  });
+
+  it("extracts isVerified and followerCount metadata without retaining private fields", () => {
+    const restPayload = {
+      users: [
+        {
+          username: "Verified_User",
+          is_verified: true,
+          follower_count: 15000,
+          full_name: "Private Name",
+          biography: "Private Bio",
+        },
+        {
+          username: "small_user",
+          is_verified: false,
+        },
+      ],
+      next_max_id: "CURSOR_2",
+    };
+
+    const metaRes = extractUserMetaFromApiPayload(restPayload);
+    assert.deepEqual(metaRes, {
+      usernames: ["verified_user", "small_user"],
+      nextMaxId: "CURSOR_2",
+      userMeta: {
+        verified_user: { isVerified: true, followerCount: 15000 },
+        small_user: { isVerified: false, followerCount: null },
+      },
+    });
+
+    const webInfo = {
+      data: {
+        user: {
+          username: "Small_User",
+          is_verified: false,
+          edge_followed_by: { count: 412 },
+          biography: "Do not retain",
+          full_name: "Do not retain",
+        },
+      },
+    };
+    assert.deepEqual(
+      extractProfileCountsFromWebInfoPayload(webInfo, "small_user"),
+      {
+        username: "small_user",
+        followerCount: 412,
+        isVerified: false,
+      }
+    );
+    assert.equal(
+      extractProfileCountsFromWebInfoPayload(webInfo, "someone_else"),
+      null
+    );
   });
 });
 

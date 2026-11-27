@@ -27,8 +27,9 @@
     privacy;
   const {
     extractUsernameFromHref,
-    extractUsernamesFromApiPayload,
+    extractUserMetaFromApiPayload,
     extractUsernamesFromDialogElement,
+    extractProfileCountsFromWebInfoPayload,
     extractOwnUsernameFromNavElement,
   } = extractor;
   const { compareFollowersAndFollowing } = analyzer;
@@ -58,6 +59,7 @@
     nonFollowers: [],
     mutuals: [],
     fans: [],
+    userMeta: {},
     counts: {
       following: 0,
       followers: 0,
@@ -65,9 +67,50 @@
       mutuals: 0,
       fans: 0,
     },
+    countsChecked: 0,
+    countsTotal: 0,
     usedFallback: false,
     error: null,
   };
+
+  function cloneUserMeta(metaMap) {
+    const out = {};
+    for (const [uname, entry] of Object.entries(metaMap || {})) {
+      if (entry && typeof entry === "object") {
+        out[uname] = {
+          isVerified:
+            typeof entry.isVerified === "boolean" ? entry.isVerified : null,
+          followerCount:
+            typeof entry.followerCount === "number"
+              ? entry.followerCount
+              : null,
+        };
+      }
+    }
+    return out;
+  }
+
+  function mergeUserMeta(targetMap, incomingMap) {
+    for (const [uname, entry] of Object.entries(incomingMap || {})) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+      const prev = targetMap[uname] || {
+        isVerified: null,
+        followerCount: null,
+      };
+      targetMap[uname] = {
+        isVerified:
+          typeof entry.isVerified === "boolean"
+            ? entry.isVerified
+            : prev.isVerified,
+        followerCount:
+          typeof entry.followerCount === "number"
+            ? entry.followerCount
+            : prev.followerCount,
+      };
+    }
+  }
 
   function getPublicState() {
     return {
@@ -79,7 +122,10 @@
       nonFollowers: [...state.nonFollowers],
       mutuals: [...state.mutuals],
       fans: [...state.fans],
+      userMeta: cloneUserMeta(state.userMeta),
       counts: { ...state.counts },
+      countsChecked: state.countsChecked,
+      countsTotal: state.countsTotal,
       usedFallback: state.usedFallback,
       error: state.error,
     };
@@ -268,12 +314,16 @@
         );
       }
 
-      const { usernames, nextMaxId } = extractUsernamesFromApiPayload(payload, {
-        ownUsername: guard.ownUsername,
-      });
+      const { usernames, nextMaxId, userMeta } = extractUserMetaFromApiPayload(
+        payload,
+        {
+          ownUsername: guard.ownUsername,
+        }
+      );
       // Drop payload reference promptly.
       payload = null;
 
+      mergeUserMeta(state.userMeta, userMeta);
       for (const uname of usernames) {
         collected.add(uname);
       }
@@ -414,6 +464,35 @@
     );
   }
 
+  function collectDialogVerifiedMap(dialog, ownUsername) {
+    const map = {};
+    if (!dialog || typeof dialog.querySelectorAll !== "function") {
+      return map;
+    }
+    const verifiedIcons = dialog.querySelectorAll(
+      'svg[aria-label="Verified" i], [title="Verified" i]'
+    );
+    for (const icon of verifiedIcons) {
+      let node = icon.parentElement;
+      for (let depth = 0; depth < 6 && node && node !== dialog; depth += 1) {
+        const anchors = node.querySelectorAll
+          ? node.querySelectorAll("a[href]")
+          : [];
+        if (anchors.length > 0 && anchors.length <= 4) {
+          for (const a of anchors) {
+            const uname = extractUsernameFromHref(a.getAttribute("href") || "");
+            if (uname && uname !== ownUsername) {
+              map[uname] = { isVerified: true, followerCount: null };
+            }
+          }
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    return map;
+  }
+
   async function scrapeViaOwnDialog(guard, kind, signal, onProgress) {
     await ensureOwnProfileInSpa(guard, signal);
     const ownUsername = guard.ownUsername;
@@ -455,6 +534,10 @@
         ownUsername,
         stopAtSuggested: true,
       });
+      mergeUserMeta(
+        state.userMeta,
+        collectDialogVerifiedMap(dialog, ownUsername)
+      );
       for (const uname of batch) {
         collected.add(uname);
       }
@@ -531,13 +614,147 @@
     }
   }
 
-  async function runScan() {
+  function parseMaxFollowersOption(raw) {
+    if (raw === null || raw === undefined || String(raw).trim() === "") {
+      return null;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return null;
+    }
+    return Math.floor(parsed);
+  }
+
+  async function fetchSingleProfileCount(guard, username, csrfToken, signal) {
+    const url = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
+      username
+    )}`;
+    guard.validateProfileCountApiUrl(url);
+
+    const headers = {
+      Accept: "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-IG-App-ID": "936619743392459",
+    };
+    if (csrfToken) {
+      headers["X-CSRFToken"] = csrfToken;
+    }
+
+    let response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers,
+      signal,
+    });
+
+    if (response.status === 429) {
+      state.phase = `Rate limited checking @${username}; waiting politely...`;
+      broadcastProgress();
+      await sleepAbortable(5000, signal);
+      response = await fetch(url, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal,
+      });
+    }
+
+    if (response.status === 401) {
+      throw new AuthRequiredError(
+        "Instagram session is not authenticated. Please log in and try again."
+      );
+    }
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("json")) {
+      return null;
+    }
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return null;
+    }
+
+    const counts = extractProfileCountsFromWebInfoPayload(payload, username);
+    payload = null;
+    return counts;
+  }
+
+  async function enrichFollowerCounts(
+    guard,
+    candidates,
+    options,
+    csrfToken,
+    signal
+  ) {
+    const excludeVerified = Boolean(options && options.excludeVerified);
+    const pending = (candidates || []).filter((uname) => {
+      const meta = state.userMeta[uname];
+      if (excludeVerified && meta && meta.isVerified === true) {
+        return false;
+      }
+      if (meta && typeof meta.followerCount === "number") {
+        return false;
+      }
+      return true;
+    });
+
+    state.countsChecked = 0;
+    state.countsTotal = pending.length;
+
+    if (pending.length === 0) {
+      return;
+    }
+
+    guard.setAllowFollowerCountLookup(true);
+
+    for (let idx = 0; idx < pending.length; idx += 1) {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const uname = pending[idx];
+      state.phase = `Checking follower counts (${idx + 1}/${pending.length})...`;
+      broadcastProgress();
+
+      const info = await fetchSingleProfileCount(
+        guard,
+        uname,
+        csrfToken,
+        signal
+      );
+      if (info) {
+        mergeUserMeta(state.userMeta, {
+          [uname]: {
+            isVerified: info.isVerified,
+            followerCount: info.followerCount,
+          },
+        });
+      }
+      state.countsChecked = idx + 1;
+      broadcastProgress();
+
+      if (idx + 1 < pending.length) {
+        await sleepAbortable(randomDelayMs(450, 900), signal);
+      }
+    }
+  }
+
+  async function runScan(scanOptions = {}) {
     if (activeAbortController) {
       activeAbortController.abort();
     }
     const controller = new AbortController();
     activeAbortController = controller;
     const { signal } = controller;
+
+    const maxFollowers = parseMaxFollowersOption(scanOptions.maxFollowers);
+    const excludeVerified = Boolean(scanOptions.excludeVerified);
 
     state.status = "scanning";
     state.phase = "Checking Instagram session...";
@@ -547,6 +764,7 @@
     state.nonFollowers = [];
     state.mutuals = [];
     state.fans = [];
+    state.userMeta = {};
     state.counts = {
       following: 0,
       followers: 0,
@@ -554,6 +772,8 @@
       mutuals: 0,
       fans: 0,
     };
+    state.countsChecked = 0;
+    state.countsTotal = 0;
     state.usedFallback = false;
     state.error = null;
     broadcastProgress();
@@ -620,7 +840,6 @@
         ownUsername: guard.ownUsername,
       });
 
-      state.status = "completed";
       state.ownUsername = result.ownUsername;
       state.followersCount = result.counts.followers;
       state.followingCount = result.counts.following;
@@ -628,6 +847,18 @@
       state.mutuals = result.mutuals;
       state.fans = result.fans;
       state.counts = result.counts;
+
+      if (maxFollowers !== null && result.nonFollowers.length > 0) {
+        await enrichFollowerCounts(
+          guard,
+          result.nonFollowers,
+          { excludeVerified },
+          csrfToken,
+          signal
+        );
+      }
+
+      state.status = "completed";
       state.phase = `Done — ${result.counts.nonFollowers} not following back`;
       state.error = null;
       broadcastProgress();
@@ -641,6 +872,70 @@
         state.error =
           err && err.message ? err.message : "Unexpected error during scan.";
         state.phase = "Scan failed.";
+      }
+      broadcastProgress();
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
+    }
+  }
+
+  async function runFollowerCountFetch(options = {}) {
+    if (state.nonFollowers.length === 0) {
+      return;
+    }
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeAbortController = controller;
+    const { signal } = controller;
+
+    const excludeVerified = Boolean(options.excludeVerified);
+    state.status = "scanning";
+    state.error = null;
+    state.phase = "Checking follower counts...";
+    broadcastProgress();
+
+    try {
+      const dsUserId = readCookieByExactName("ds_user_id");
+      const csrfToken = readCookieByExactName("csrftoken");
+      if (!dsUserId || !/^[0-9]+$/.test(dsUserId)) {
+        throw new AuthRequiredError(
+          "Not logged in to Instagram (ds_user_id cookie missing). Please log in on www.instagram.com and try again."
+        );
+      }
+      const guard = new ScopeGuard({
+        ownUsername: state.ownUsername,
+        ownUserId: dsUserId,
+        allowFollowerCountLookup: true,
+      });
+
+      await enrichFollowerCounts(
+        guard,
+        state.nonFollowers,
+        { excludeVerified },
+        csrfToken,
+        signal
+      );
+
+      state.status = "completed";
+      state.phase = `Done — ${state.counts.nonFollowers} not following back`;
+      state.error = null;
+      broadcastProgress();
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        state.status = "completed";
+        state.phase = "Follower count lookup stopped.";
+        state.error = null;
+      } else {
+        state.status = "error";
+        state.error =
+          err && err.message
+            ? err.message
+            : "Unexpected error checking follower counts.";
+        state.phase = "Follower count lookup failed.";
       }
       broadcastProgress();
     } finally {
@@ -667,7 +962,15 @@
 
     if (message.type === "START_SCAN") {
       if (state.status !== "scanning") {
-        void runScan();
+        void runScan(message.options || {});
+      }
+      sendResponse({ ok: true, state: getPublicState() });
+      return false;
+    }
+
+    if (message.type === "FETCH_FOLLOWER_COUNTS") {
+      if (state.status !== "scanning") {
+        void runFollowerCountFetch(message.options || {});
       }
       sendResponse({ ok: true, state: getPublicState() });
       return false;

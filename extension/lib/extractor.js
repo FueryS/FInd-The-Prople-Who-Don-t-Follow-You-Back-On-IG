@@ -338,22 +338,45 @@
     return dedupeUsernames(candidates, { ownUsername });
   }
 
-  function extractUsernamesFromApiPayload(payload, options = {}) {
+  function extractUserMetaFromApiPayload(payload, options = {}) {
     const { ownUsername = null } = options || {};
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      return { usernames: [], nextMaxId: null };
+      return { usernames: [], nextMaxId: null, userMeta: {} };
     }
 
+    const ownNorm =
+      ownUsername && isValidUsername(ownUsername)
+        ? normalizeUsername(ownUsername)
+        : null;
     const rawUsernames = [];
+    const userMeta = {};
     let nextMaxId = null;
+
+    const recordUser = (uname, isVerifiedRaw, followerCountRaw) => {
+      if (typeof uname !== "string" || !isValidUsername(uname)) {
+        return;
+      }
+      const norm = normalizeUsername(uname);
+      if (ownNorm && norm === ownNorm) {
+        return;
+      }
+      rawUsernames.push(norm);
+      const prev = userMeta[norm] || { isVerified: null, followerCount: null };
+      const isVerified =
+        typeof isVerifiedRaw === "boolean" ? isVerifiedRaw : prev.isVerified;
+      const followerCount =
+        typeof followerCountRaw === "number" &&
+        Number.isFinite(followerCountRaw) &&
+        followerCountRaw >= 0
+          ? Math.floor(followerCountRaw)
+          : prev.followerCount;
+      userMeta[norm] = { isVerified, followerCount };
+    };
 
     if (Array.isArray(payload.users)) {
       for (const user of payload.users) {
         if (user && typeof user === "object") {
-          const uname = user.username;
-          if (typeof uname === "string" && isValidUsername(uname)) {
-            rawUsernames.push(normalizeUsername(uname));
-          }
+          recordUser(user.username, user.is_verified, user.follower_count);
         }
       }
       if (
@@ -366,6 +389,7 @@
       return {
         usernames: dedupeUsernames(rawUsernames, { ownUsername }),
         nextMaxId,
+        userMeta,
       };
     }
 
@@ -378,9 +402,14 @@
         }
         if (Array.isArray(edgeContainer.edges)) {
           for (const edge of edgeContainer.edges) {
-            const uname = edge && edge.node && edge.node.username;
-            if (typeof uname === "string" && isValidUsername(uname)) {
-              rawUsernames.push(normalizeUsername(uname));
+            const node = edge && edge.node;
+            if (node && typeof node === "object") {
+              const count =
+                node.edge_followed_by &&
+                typeof node.edge_followed_by.count === "number"
+                  ? node.edge_followed_by.count
+                  : node.follower_count;
+              recordUser(node.username, node.is_verified, count);
             }
           }
         }
@@ -400,6 +429,57 @@
     return {
       usernames: dedupeUsernames(rawUsernames, { ownUsername }),
       nextMaxId,
+      userMeta,
+    };
+  }
+
+  function extractUsernamesFromApiPayload(payload, options = {}) {
+    const { usernames, nextMaxId } = extractUserMetaFromApiPayload(
+      payload,
+      options
+    );
+    return { usernames, nextMaxId };
+  }
+
+  function extractProfileCountsFromWebInfoPayload(
+    payload,
+    expectedUsername = null
+  ) {
+    const userObj = payload && payload.data && payload.data.user;
+    if (!userObj || typeof userObj !== "object") {
+      return null;
+    }
+    const uname =
+      typeof userObj.username === "string" && isValidUsername(userObj.username)
+        ? normalizeUsername(userObj.username)
+        : null;
+    if (
+      expectedUsername &&
+      isValidUsername(expectedUsername) &&
+      uname &&
+      uname !== normalizeUsername(expectedUsername)
+    ) {
+      return null;
+    }
+
+    const rawCount =
+      userObj.edge_followed_by &&
+      typeof userObj.edge_followed_by.count === "number"
+        ? userObj.edge_followed_by.count
+        : typeof userObj.follower_count === "number"
+        ? userObj.follower_count
+        : null;
+    const followerCount =
+      typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount >= 0
+        ? Math.floor(rawCount)
+        : null;
+    const isVerified =
+      typeof userObj.is_verified === "boolean" ? userObj.is_verified : null;
+
+    return {
+      username: uname,
+      followerCount,
+      isVerified,
     };
   }
 
@@ -470,7 +550,9 @@
     extractUsernamesFromHtml,
     extractUsernamesFromDialogElement,
     extractUsernamesFromDomEntries,
+    extractUserMetaFromApiPayload,
     extractUsernamesFromApiPayload,
+    extractProfileCountsFromWebInfoPayload,
     extractOwnUsernameFromNavElement,
     extractOwnUsernameFromNavHtml,
   };

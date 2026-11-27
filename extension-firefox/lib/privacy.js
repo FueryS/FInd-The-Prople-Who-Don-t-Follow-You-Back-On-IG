@@ -120,9 +120,15 @@
     "max_id",
     "search_surface",
   ]);
+  const PROFILE_COUNT_API_PATH = "/api/v1/users/web_profile_info";
 
   const ALLOWED_COOKIE_NAMES = new Set(["ds_user_id", "csrftoken"]);
   const ALLOWED_USER_FIELDS = new Set(["username"]);
+  const ALLOWED_META_FIELDS = new Set([
+    "username",
+    "isVerified",
+    "followerCount",
+  ]);
 
   const USERNAME_RE = /^[a-z0-9._]{1,30}$/;
   const NUMERIC_ID_RE = /^[0-9]+$/;
@@ -240,17 +246,54 @@
     return { username: normalizeUsername(raw) };
   }
 
+  function sanitizeUserMetadata(record) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) {
+      return null;
+    }
+    const raw = record.username;
+    if (typeof raw !== "string" || !isValidUsername(raw)) {
+      return null;
+    }
+    const rawVerified =
+      typeof record.isVerified === "boolean"
+        ? record.isVerified
+        : typeof record.is_verified === "boolean"
+        ? record.is_verified
+        : null;
+    const rawCount =
+      typeof record.followerCount === "number"
+        ? record.followerCount
+        : typeof record.follower_count === "number"
+        ? record.follower_count
+        : null;
+    const followerCount =
+      typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount >= 0
+        ? Math.floor(rawCount)
+        : null;
+    return {
+      username: normalizeUsername(raw),
+      isVerified: rawVerified,
+      followerCount,
+    };
+  }
+
   class ScopeGuard {
     constructor(optionsOrUsername = null, maybeUserId = null) {
       this._ownUsername = null;
       this._ownUserId = null;
+      this._allowFollowerCountLookup = false;
 
       if (
         optionsOrUsername !== null &&
         typeof optionsOrUsername === "object" &&
         !Array.isArray(optionsOrUsername)
       ) {
-        const { ownUsername = null, ownUserId = null } = optionsOrUsername;
+        const {
+          ownUsername = null,
+          ownUserId = null,
+          allowFollowerCountLookup = false,
+        } = optionsOrUsername;
+        this._allowFollowerCountLookup = Boolean(allowFollowerCountLookup);
         if (ownUsername !== null && ownUsername !== undefined) {
           this.setIdentity(ownUsername, ownUserId);
         } else if (ownUserId !== null && ownUserId !== undefined) {
@@ -263,6 +306,15 @@
           this.setUserId(maybeUserId);
         }
       }
+    }
+
+    get allowFollowerCountLookup() {
+      return this._allowFollowerCountLookup;
+    }
+
+    setAllowFollowerCountLookup(enabled) {
+      this._allowFollowerCountLookup = Boolean(enabled);
+      return this._allowFollowerCountLookup;
     }
 
     get ownUsername() {
@@ -425,9 +477,60 @@
       return this.isAllowedApiUrl(url);
     }
 
+    validateProfileCountApiUrl(url) {
+      if (!this._allowFollowerCountLookup) {
+        throw new PrivacyViolationError(
+          `Blocked profile follower-count lookup (filter disabled): ${url}`
+        );
+      }
+
+      const { parsed, scheme, hostname, normPath } = parseAndNormalizeUrl(url);
+
+      if (scheme !== "https" || !ALLOWED_INSTAGRAM_HOSTS.has(hostname)) {
+        throw new PrivacyViolationError(
+          `Blocked non-Instagram profile count API URL: ${url}`
+        );
+      }
+      if (normPath.toLowerCase() !== PROFILE_COUNT_API_PATH) {
+        throw new PrivacyViolationError(
+          `Blocked profile API endpoint outside web_profile_info: ${url}`
+        );
+      }
+
+      const keys = Array.from(parsed.searchParams.keys());
+      if (keys.length !== 1 || keys[0] !== "username") {
+        throw new PrivacyViolationError(
+          `Blocked unexpected query parameters on web_profile_info: ${url}`
+        );
+      }
+
+      const targetUsername = parsed.searchParams.get("username") || "";
+      if (!isValidUsername(targetUsername)) {
+        throw new PrivacyViolationError(
+          `Blocked invalid or reserved username in web_profile_info: ${targetUsername}`
+        );
+      }
+
+      return url;
+    }
+
+    isAllowedProfileCountApiUrl(url) {
+      try {
+        this.validateProfileCountApiUrl(url);
+        return true;
+      } catch (err) {
+        if (err instanceof PrivacyViolationError) {
+          return false;
+        }
+        throw err;
+      }
+    }
+
     isAllowedUrl(url, options = {}) {
       return (
-        this.isAllowedApiUrl(url) || this.isAllowedNavigationUrl(url, options)
+        this.isAllowedApiUrl(url) ||
+        this.isAllowedProfileCountApiUrl(url) ||
+        this.isAllowedNavigationUrl(url, options)
       );
     }
   }
@@ -438,8 +541,10 @@
     RESERVED_INSTAGRAM_PATHS,
     BLOCKED_PATH_PREFIXES,
     ALLOWED_API_QUERY_PARAMS,
+    PROFILE_COUNT_API_PATH,
     ALLOWED_COOKIE_NAMES,
     ALLOWED_USER_FIELDS,
+    ALLOWED_META_FIELDS,
     ScopeGuard,
     isValidUsername,
     normalizeUsername,
@@ -447,5 +552,6 @@
     validateCookieName,
     assertNoExtraFields,
     sanitizeUserRecord,
+    sanitizeUserMetadata,
   };
 });

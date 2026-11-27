@@ -12,6 +12,7 @@ const {
   validateCookieName,
   assertNoExtraFields,
   sanitizeUserRecord,
+  sanitizeUserMetadata,
 } = require("../extension/lib/privacy.js");
 
 describe("username validation and normalization", () => {
@@ -243,5 +244,54 @@ describe("Cookie and user-record privacy guards", () => {
     assert.deepEqual(Object.keys(sanitized), ["username"]);
     assert.equal(sanitizeUserRecord({ username: "direct" }), null);
     assert.equal(sanitizeUserRecord(null), null);
+
+    const sanitizedMeta = sanitizeUserMetadata({
+      username: " @Bob_1 ",
+      is_verified: true,
+      follower_count: 420,
+      full_name: "Bob Secret",
+      biography: "Hidden",
+    });
+    assert.deepEqual(sanitizedMeta, {
+      username: "bob_1",
+      isVerified: true,
+      followerCount: 420,
+    });
+  });
+
+  it("allows web_profile_info ONLY when allowFollowerCountLookup is enabled", () => {
+    const disabledGuard = new ScopeGuard({
+      ownUsername: "alice",
+      ownUserId: "555000111",
+    });
+    const url =
+      "https://www.instagram.com/api/v1/users/web_profile_info/?username=bob_1";
+    assert.equal(disabledGuard.isAllowedProfileCountApiUrl(url), false);
+    assert.throws(
+      () => disabledGuard.validateProfileCountApiUrl(url),
+      PrivacyViolationError
+    );
+
+    const enabledGuard = new ScopeGuard({
+      ownUsername: "alice",
+      ownUserId: "555000111",
+      allowFollowerCountLookup: true,
+    });
+    assert.equal(enabledGuard.isAllowedProfileCountApiUrl(url), true);
+    assert.equal(enabledGuard.validateProfileCountApiUrl(url), url);
+
+    for (const bad of [
+      "https://www.instagram.com/api/v1/users/555000111/info/",
+      "https://www.instagram.com/api/v1/users/web_profile_info/?username=bob_1&extra=1",
+      "https://www.instagram.com/api/v1/users/web_profile_info/?username=direct",
+      "https://www.instagram.com/api/v1/users/web_profile_info/",
+      "https://www.instagram.com/api/v1/direct_v2/inbox/",
+    ]) {
+      assert.equal(enabledGuard.isAllowedProfileCountApiUrl(bad), false);
+      assert.throws(
+        () => enabledGuard.validateProfileCountApiUrl(bad),
+        PrivacyViolationError
+      );
+    }
   });
 });

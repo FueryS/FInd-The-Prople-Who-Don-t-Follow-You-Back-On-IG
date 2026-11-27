@@ -53,6 +53,40 @@
       </section>
 
       <section class="list-section">
+        <div class="filters-panel" aria-label="Scan filters">
+          <div class="filter-field">
+            <label for="maxFollowersInput" class="filter-label">
+              Followers &lt;
+            </label>
+            <input
+              id="maxFollowersInput"
+              class="filter-number"
+              type="number"
+              min="0"
+              step="1"
+              placeholder="Any (e.g. 1000)"
+              aria-label="Maximum follower count (strictly less than)"
+            />
+            <button
+              id="fetchCountsBtn"
+              class="btn btn-outline btn-compact hidden"
+              type="button"
+              title="Fetch follower counts for scanned non-followers"
+            >
+              Load Counts
+            </button>
+          </div>
+          <label class="toggle-row" for="excludeVerifiedToggle">
+            <input
+              id="excludeVerifiedToggle"
+              class="toggle-checkbox"
+              type="checkbox"
+            />
+            <span class="toggle-track" aria-hidden="true"></span>
+            <span class="toggle-text">Exclude verified</span>
+          </label>
+        </div>
+
         <div class="search-row">
           <input
             id="searchInput"

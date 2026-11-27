@@ -17,6 +17,9 @@
     followersCount: document.getElementById("followersCount"),
     nonFollowersCount: document.getElementById("nonFollowersCount"),
     mutualsFansCount: document.getElementById("mutualsFansCount"),
+    maxFollowersInput: document.getElementById("maxFollowersInput"),
+    fetchCountsBtn: document.getElementById("fetchCountsBtn"),
+    excludeVerifiedToggle: document.getElementById("excludeVerifiedToggle"),
     searchInput: document.getElementById("searchInput"),
     filterCount: document.getElementById("filterCount"),
     emptyState: document.getElementById("emptyState"),
@@ -38,6 +41,7 @@
     nonFollowers: [],
     mutuals: [],
     fans: [],
+    userMeta: {},
     counts: {
       following: 0,
       followers: 0,
@@ -45,6 +49,8 @@
       mutuals: 0,
       fans: 0,
     },
+    countsChecked: 0,
+    countsTotal: 0,
     usedFallback: false,
     error: null,
   };
@@ -101,16 +107,63 @@
     });
   }
 
-  function getFilteredNonFollowers() {
-    const list = latestState.nonFollowers || [];
-    const query = (elements.searchInput.value || "")
-      .trim()
-      .replace(/^@+/, "")
-      .toLowerCase();
-    if (!query) {
-      return list;
+  function getMaxFollowersLimit() {
+    const raw = (elements.maxFollowersInput.value || "").trim();
+    if (!raw) {
+      return null;
     }
-    return list.filter((uname) => uname.includes(query));
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return null;
+    }
+    return Math.floor(parsed);
+  }
+
+  function getScanOptions() {
+    return {
+      maxFollowers: getMaxFollowersLimit(),
+      excludeVerified: Boolean(elements.excludeVerifiedToggle.checked),
+    };
+  }
+
+  function hasMissingFollowerCounts() {
+    const { maxFollowers, excludeVerified } = getScanOptions();
+    if (maxFollowers === null) {
+      return false;
+    }
+    const metaMap = latestState.userMeta || {};
+    return (latestState.nonFollowers || []).some((uname) => {
+      const meta = metaMap[uname];
+      if (excludeVerified && meta && meta.isVerified === true) {
+        return false;
+      }
+      return !meta || typeof meta.followerCount !== "number";
+    });
+  }
+
+  function formatCompactCount(count) {
+    if (typeof count !== "number" || !Number.isFinite(count)) {
+      return "";
+    }
+    if (count >= 1000000) {
+      return `${(count / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+    }
+    if (count >= 1000) {
+      return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+    }
+    return String(count);
+  }
+
+  function getFilteredNonFollowers() {
+    return analyzer.filterNonFollowers(
+      latestState.nonFollowers || [],
+      latestState.userMeta || {},
+      {
+        searchQuery: elements.searchInput.value || "",
+        maxFollowers: getMaxFollowersLimit(),
+        excludeVerified: Boolean(elements.excludeVerifiedToggle.checked),
+      }
+    );
   }
 
   function renderStatus() {
@@ -150,9 +203,22 @@
   function renderList() {
     const all = latestState.nonFollowers || [];
     const filtered = getFilteredNonFollowers();
+    const { maxFollowers, excludeVerified } = getScanOptions();
+    const anyFilterActive =
+      Boolean(elements.searchInput.value.trim()) ||
+      maxFollowers !== null ||
+      excludeVerified;
+    const missingCounts =
+      latestState.status === "completed" &&
+      all.length > 0 &&
+      hasMissingFollowerCounts();
+
+    elements.fetchCountsBtn.classList.toggle("hidden", !missingCounts);
+    elements.fetchCountsBtn.disabled =
+      !isInstagramTab || latestState.status === "scanning";
 
     elements.filterCount.textContent =
-      elements.searchInput.value.trim() && all.length > 0
+      anyFilterActive && all.length > 0
         ? `${filtered.length}/${all.length}`
         : String(filtered.length);
 
@@ -163,8 +229,12 @@
       if (latestState.status === "completed" && all.length === 0) {
         elements.emptyState.textContent =
           "Everyone you follow follows you back!";
+      } else if (missingCounts) {
+        elements.emptyState.textContent =
+          'Follower counts are not loaded yet. Click "Load Counts" or re-run Scan.';
       } else if (all.length > 0) {
-        elements.emptyState.textContent = "No usernames match your search.";
+        elements.emptyState.textContent =
+          "No usernames match your active filters.";
       } else if (latestState.status === "scanning") {
         elements.emptyState.textContent = "Collecting lists...";
       } else {
@@ -175,14 +245,39 @@
     }
 
     elements.emptyState.classList.add("hidden");
+    const metaMap = latestState.userMeta || {};
     const frag = document.createDocumentFragment();
     for (const uname of filtered) {
+      const meta = metaMap[uname] || null;
       const li = document.createElement("li");
       li.className = "user-item";
+
+      const handleGroup = document.createElement("div");
+      handleGroup.className = "user-handle-group";
 
       const span = document.createElement("span");
       span.className = "user-handle";
       span.textContent = `@${uname}`;
+      handleGroup.appendChild(span);
+
+      if (meta && meta.isVerified === true) {
+        const badge = document.createElement("span");
+        badge.className = "verified-badge";
+        badge.title = "Verified account";
+        badge.textContent = "✓";
+        handleGroup.appendChild(badge);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "user-actions";
+
+      if (meta && typeof meta.followerCount === "number") {
+        const countPill = document.createElement("span");
+        countPill.className = "follower-pill";
+        countPill.title = `${meta.followerCount.toLocaleString()} followers`;
+        countPill.textContent = formatCompactCount(meta.followerCount);
+        actions.appendChild(countPill);
+      }
 
       const link = document.createElement("a");
       link.className = "user-link";
@@ -190,9 +285,10 @@
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = "Open";
+      actions.appendChild(link);
 
-      li.appendChild(span);
-      li.appendChild(link);
+      li.appendChild(handleGroup);
+      li.appendChild(actions);
       frag.appendChild(li);
     }
     elements.userList.appendChild(frag);
@@ -224,7 +320,7 @@
     elements.nonFollowersCount.textContent = String(nonFollowers);
     elements.mutualsFansCount.textContent = `${mutuals} / ${fans}`;
 
-    const hasResults = (latestState.nonFollowers || []).length > 0;
+    const hasResults = getFilteredNonFollowers().length > 0;
     elements.copyBtn.disabled = !hasResults;
     elements.exportJsonBtn.disabled = latestState.status !== "completed";
     elements.exportCsvBtn.disabled = latestState.status !== "completed";
@@ -289,7 +385,10 @@
 
     try {
       await ensureContentInjected(activeTabId);
-      const res = await sendTabMessage(activeTabId, { type: "START_SCAN" });
+      const res = await sendTabMessage(activeTabId, {
+        type: "START_SCAN",
+        options: getScanOptions(),
+      });
       if (res && res.ok && res.state) {
         latestState = res.state;
       }
@@ -326,7 +425,49 @@
   });
 
   elements.searchInput.addEventListener("input", () => {
-    renderList();
+    render();
+  });
+
+  elements.maxFollowersInput.addEventListener("input", () => {
+    render();
+  });
+
+  elements.excludeVerifiedToggle.addEventListener("change", () => {
+    render();
+  });
+
+  elements.fetchCountsBtn.addEventListener("click", async () => {
+    if (!isInstagramTab || activeTabId === null) {
+      return;
+    }
+    latestState = {
+      ...latestState,
+      status: "scanning",
+      phase: "Checking follower counts...",
+      error: null,
+    };
+    render();
+
+    try {
+      await ensureContentInjected(activeTabId);
+      const res = await sendTabMessage(activeTabId, {
+        type: "FETCH_FOLLOWER_COUNTS",
+        options: getScanOptions(),
+      });
+      if (res && res.ok && res.state) {
+        latestState = res.state;
+      }
+    } catch (err) {
+      latestState = {
+        ...latestState,
+        status: "error",
+        error:
+          err && err.message
+            ? err.message
+            : "Failed to load follower counts.",
+      };
+    }
+    render();
   });
 
   elements.copyBtn.addEventListener("click", async () => {
@@ -347,17 +488,23 @@
   });
 
   elements.exportJsonBtn.addEventListener("click", () => {
-    const content = analyzer.formatExportJson(latestState);
+    const content = analyzer.formatExportJson(latestState, {
+      usernames: getFilteredNonFollowers(),
+    });
     downloadFile("non_followers.json", content, "application/json;charset=utf-8");
   });
 
   elements.exportCsvBtn.addEventListener("click", () => {
-    const content = analyzer.formatExportCsv(latestState);
+    const content = analyzer.formatExportCsv(latestState, {
+      usernames: getFilteredNonFollowers(),
+    });
     downloadFile("non_followers.csv", content, "text/csv;charset=utf-8");
   });
 
   elements.exportTxtBtn.addEventListener("click", () => {
-    const content = analyzer.formatExportTxt(latestState);
+    const content = analyzer.formatExportTxt(latestState, {
+      usernames: getFilteredNonFollowers(),
+    });
     downloadFile("non_followers.txt", content, "text/plain;charset=utf-8");
   });
 
