@@ -16,15 +16,30 @@
             <p class="brand-subtitle">Local · Usernames only</p>
           </div>
         </div>
-        <span id="accountBadge" class="account-badge hidden"></span>
+        <span
+          id="accountBadge"
+          class="account-badge hidden"
+          data-tooltip="Currently detected Instagram account."
+        ></span>
       </header>
 
       <section class="action-region">
         <div class="controls">
-          <button id="scanBtn" class="btn btn-primary" type="button">
+          <button
+            id="scanBtn"
+            class="btn btn-primary"
+            type="button"
+            data-tooltip="Scans only your own followers and following lists on the active Instagram tab."
+          >
             Scan account
           </button>
-          <button id="stopBtn" class="btn btn-stop" type="button" disabled>
+          <button
+            id="stopBtn"
+            class="btn btn-stop"
+            type="button"
+            disabled
+            data-tooltip="Stops the active scan or follower-count lookup immediately."
+          >
             Stop
           </button>
         </div>
@@ -36,7 +51,10 @@
       </section>
 
       <section class="summary-strip" aria-label="Account counts">
-        <div class="summary-hero">
+        <div
+          class="summary-hero"
+          data-tooltip="Accounts you follow that do not follow you back."
+        >
           <span class="summary-hero-label">Not following back</span>
           <span id="nonFollowersCount" class="summary-hero-value">0</span>
         </div>
@@ -59,7 +77,10 @@
       <section class="sheet" aria-label="Results">
         <div class="sheet-toolbar">
           <div class="filters-row" aria-label="Scan filters">
-            <div class="filter-field">
+            <div
+              class="filter-field"
+              data-tooltip="Only show non-followers with fewer followers than this number."
+            >
               <label for="maxFollowersInput" class="filter-label">
                 Followers &lt;
               </label>
@@ -76,13 +97,17 @@
                 id="fetchCountsBtn"
                 class="btn btn-load-counts hidden"
                 type="button"
-                title="Fetch follower counts for scanned non-followers"
+                data-tooltip="Fetch follower counts for scanned non-followers without re-scanning lists."
               >
                 Load counts
               </button>
             </div>
 
-            <label class="toggle-row" for="excludeVerifiedToggle">
+            <label
+              class="toggle-row"
+              for="excludeVerifiedToggle"
+              data-tooltip="Hide verified accounts from the results and exports."
+            >
               <input
                 id="excludeVerifiedToggle"
                 class="toggle-checkbox"
@@ -101,6 +126,7 @@
               placeholder="Filter @username..."
               aria-label="Filter non-followers usernames"
               autocomplete="off"
+              data-tooltip="Filter the results list by @username."
             />
             <span id="filterCount" class="filter-count">0</span>
           </div>
@@ -116,25 +142,52 @@
       </section>
 
       <footer class="export-bar">
-        <button id="copyBtn" class="btn btn-secondary" type="button" disabled>
+        <button
+          id="copyBtn"
+          class="btn btn-secondary"
+          type="button"
+          disabled
+          data-tooltip="Copy all currently filtered usernames to your clipboard."
+        >
           Copy list
         </button>
         <div class="export-segment" role="group" aria-label="Export format">
-          <button id="exportJsonBtn" class="seg-btn" type="button" disabled>
+          <button
+            id="exportJsonBtn"
+            class="seg-btn"
+            type="button"
+            disabled
+            data-tooltip="Download filtered results and counts as a JSON file."
+          >
             JSON
           </button>
-          <button id="exportCsvBtn" class="seg-btn" type="button" disabled>
+          <button
+            id="exportCsvBtn"
+            class="seg-btn"
+            type="button"
+            disabled
+            data-tooltip="Download filtered usernames as a CSV spreadsheet."
+          >
             CSV
           </button>
-          <button id="exportTxtBtn" class="seg-btn" type="button" disabled>
+          <button
+            id="exportTxtBtn"
+            class="seg-btn"
+            type="button"
+            disabled
+            data-tooltip="Download filtered usernames as a plain text list."
+          >
             TXT
           </button>
         </div>
       </footer>
     </div>
 
+    <div id="appTooltip" class="app-tooltip hidden" role="tooltip"></div>
+
     <script src="lib/privacy.js"></script>
     <script src="lib/analyzer.js"></script>
+    <script src="lib/tooltip.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

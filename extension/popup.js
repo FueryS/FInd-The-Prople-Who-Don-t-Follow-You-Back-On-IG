@@ -6,6 +6,7 @@
 
   const extApi = typeof browser !== "undefined" ? browser : chrome;
   const analyzer = globalThis.InstaScraperAnalyzer;
+  const tooltipApi = globalThis.InstaScraperTooltip;
 
   const elements = {
     accountBadge: document.getElementById("accountBadge"),
@@ -28,6 +29,7 @@
     exportJsonBtn: document.getElementById("exportJsonBtn"),
     exportCsvBtn: document.getElementById("exportCsvBtn"),
     exportTxtBtn: document.getElementById("exportTxtBtn"),
+    appTooltip: document.getElementById("appTooltip"),
   };
 
   let activeTabId = null;
@@ -545,5 +547,76 @@
     return false;
   });
 
+  function setupTooltips() {
+    if (!tooltipApi || !elements.appTooltip) {
+      return;
+    }
+    const tipEl = elements.appTooltip;
+
+    function positionTooltip(target) {
+      const text = target.getAttribute("data-tooltip") || "";
+      if (!text) {
+        tipEl.classList.add("hidden");
+        return;
+      }
+      tipEl.textContent = text;
+      tipEl.classList.remove("hidden");
+
+      const rect = target.getBoundingClientRect();
+      const tipRect = tipEl.getBoundingClientRect();
+      const margin = 8;
+      const gap = 7;
+
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(
+        margin,
+        Math.min(left, window.innerWidth - tipRect.width - margin)
+      );
+
+      let top = rect.top - tipRect.height - gap;
+      if (top < margin) {
+        top = Math.min(
+          rect.bottom + gap,
+          window.innerHeight - tipRect.height - margin
+        );
+      }
+
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+    }
+
+    const controller = tooltipApi.createTooltipController({
+      openDelayMs: 800,
+      resetDelayMs: 1000,
+      onShow: positionTooltip,
+      onHide: () => {
+        tipEl.classList.add("hidden");
+      },
+    });
+
+    const targets = document.querySelectorAll("[data-tooltip]");
+    for (const target of targets) {
+      target.addEventListener("mouseenter", () => {
+        controller.enter(target);
+      });
+      target.addEventListener("mouseleave", (event) => {
+        const next =
+          event.relatedTarget && event.relatedTarget.closest
+            ? event.relatedTarget.closest("[data-tooltip]")
+            : null;
+        if (next && next !== target) {
+          controller.enter(next);
+        } else if (!next) {
+          controller.leave(target);
+        }
+      });
+    }
+
+    document.addEventListener("mouseleave", () => {
+      controller.leave();
+    });
+  }
+
+  setupTooltips();
   void init();
 })();
