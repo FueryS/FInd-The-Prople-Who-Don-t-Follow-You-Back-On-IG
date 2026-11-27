@@ -264,7 +264,32 @@
         const badge = document.createElement("span");
         badge.className = "verified-badge";
         badge.title = "Verified account";
-        badge.textContent = "✓";
+        badge.setAttribute("aria-label", "Verified");
+
+        const svgNs = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNs, "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("width", "14");
+        svg.setAttribute("height", "14");
+        svg.setAttribute("aria-hidden", "true");
+
+        const circle = document.createElementNS(svgNs, "circle");
+        circle.setAttribute("cx", "8");
+        circle.setAttribute("cy", "8");
+        circle.setAttribute("r", "7");
+        circle.setAttribute("fill", "currentColor");
+
+        const check = document.createElementNS(svgNs, "path");
+        check.setAttribute("d", "M5.2 8.2L7.1 10.1L11.1 6.1");
+        check.setAttribute("fill", "none");
+        check.setAttribute("stroke", "#ffffff");
+        check.setAttribute("stroke-width", "1.7");
+        check.setAttribute("stroke-linecap", "round");
+        check.setAttribute("stroke-linejoin", "round");
+
+        svg.appendChild(circle);
+        svg.appendChild(check);
+        badge.appendChild(svg);
         handleGroup.appendChild(badge);
       }
 
@@ -284,7 +309,7 @@
       link.href = `https://www.instagram.com/${encodeURIComponent(uname)}/`;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "Open";
+      link.textContent = "Profile ↗";
       actions.appendChild(link);
 
       li.appendChild(handleGroup);
