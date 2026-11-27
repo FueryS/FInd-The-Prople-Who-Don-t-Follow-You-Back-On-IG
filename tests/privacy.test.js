@@ -12,7 +12,7 @@ const {
   validateCookieName,
   assertNoExtraFields,
   sanitizeUserRecord,
-} = require("../lib/privacy.js");
+} = require("../extension/lib/privacy.js");
 
 describe("username validation and normalization", () => {
   it("accepts and normalizes valid Instagram handles", () => {

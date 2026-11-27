@@ -28,13 +28,14 @@ Find Instagram accounts you follow that do not follow you back — locally insid
 
 ## Project Structure
 
-- `extension/` — Chrome Manifest V3 extension (`manifest.json`, `popup.{html,css,js}`, `content.js`, `lib/{privacy,extractor,analyzer}.js`, `icons/`, `tests/`)
+- `extension/` — Chrome Manifest V3 extension (`manifest.json`, `popup.{html,css,js}`, `content.js`, `lib/{privacy,extractor,analyzer}.js`, `icons/`)
 - `extension-firefox/` — Firefox Manifest V3 build (`browser_specific_settings.gecko` in `manifest.json`)
+- `tests/` — Node.js unit tests (`privacy.test.js`, `extractor.test.js`, `analyzer.test.js`, `manifest_audit.test.js`)
 
 ## Running Tests
 
 Requires Node.js 18+:
 
 ```bash
-node --test extension/tests/*.test.js
+node --test tests/*.test.js
 ```

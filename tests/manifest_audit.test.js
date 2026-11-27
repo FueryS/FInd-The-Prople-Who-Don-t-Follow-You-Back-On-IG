@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const ROOT_DIR = path.resolve(__dirname, "..", "..");
+const ROOT_DIR = path.resolve(__dirname, "..");
 const CHROME_DIR = path.join(ROOT_DIR, "extension");
 const FIREFOX_DIR = path.join(ROOT_DIR, "extension-firefox");
 

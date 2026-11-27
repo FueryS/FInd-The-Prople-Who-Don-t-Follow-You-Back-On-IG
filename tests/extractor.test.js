@@ -12,7 +12,7 @@ const {
   extractUsernamesFromApiPayload,
   extractOwnUsernameFromNavElement,
   extractOwnUsernameFromNavHtml,
-} = require("../lib/extractor.js");
+} = require("../extension/lib/extractor.js");
 
 describe("extractUsernameFromHref", () => {
   it("extracts normalized usernames from relative and Instagram URLs", () => {

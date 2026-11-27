@@ -9,7 +9,7 @@ const {
   formatExportJson,
   formatExportCsv,
   formatExportTxt,
-} = require("../lib/analyzer.js");
+} = require("../extension/lib/analyzer.js");
 
 describe("normalizeUsernameSet", () => {
   it("normalizes case, whitespace, leading @, and deduplicates", () => {
