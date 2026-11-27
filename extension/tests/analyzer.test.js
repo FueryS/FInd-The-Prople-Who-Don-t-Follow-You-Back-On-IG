@@ -1,0 +1,121 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  normalizeUsernameSet,
+  compareFollowersAndFollowing,
+  formatExportJson,
+  formatExportCsv,
+  formatExportTxt,
+} = require("../lib/analyzer.js");
+
+describe("normalizeUsernameSet", () => {
+  it("normalizes case, whitespace, leading @, and deduplicates", () => {
+    const set = normalizeUsernameSet(
+      ["  @Alice ", "ALICE", "bob.1", "explore", "", null, "charlie_2"],
+      "charlie_2"
+    );
+    assert.deepEqual(Array.from(set).sort(), ["alice", "bob.1"]);
+  });
+});
+
+describe("compareFollowersAndFollowing", () => {
+  it("computes nonFollowers = following - followers, mutuals, and fans", () => {
+    const followers = [
+      "@Alice",
+      "alice",
+      "BOB_1",
+      "  fan_only ",
+      "my_account",
+      "direct", // reserved invalid handle ignored
+    ];
+    const following = [
+      "alice",
+      "@bob_1",
+      "Non_Follower_B",
+      "non_follower_a",
+      "NON_FOLLOWER_A",
+      "@My_Account",
+    ];
+
+    const result = compareFollowersAndFollowing(followers, following, {
+      ownUsername: "My_Account",
+    });
+
+    assert.equal(result.ownUsername, "my_account");
+    assert.deepEqual(result.followers, ["alice", "bob_1", "fan_only"]);
+    assert.deepEqual(result.following, [
+      "alice",
+      "bob_1",
+      "non_follower_a",
+      "non_follower_b",
+    ]);
+    assert.deepEqual(result.nonFollowers, ["non_follower_a", "non_follower_b"]);
+    assert.deepEqual(result.mutuals, ["alice", "bob_1"]);
+    assert.deepEqual(result.fans, ["fan_only"]);
+    assert.deepEqual(result.counts, {
+      following: 4,
+      followers: 3,
+      nonFollowers: 2,
+      mutuals: 2,
+      fans: 1,
+    });
+  });
+
+  it("handles empty sets and 100% mutuals cleanly", () => {
+    const empty = compareFollowersAndFollowing([], []);
+    assert.deepEqual(empty.nonFollowers, []);
+    assert.deepEqual(empty.mutuals, []);
+    assert.deepEqual(empty.fans, []);
+    assert.deepEqual(empty.counts, {
+      following: 0,
+      followers: 0,
+      nonFollowers: 0,
+      mutuals: 0,
+      fans: 0,
+    });
+
+    const allMutual = compareFollowersAndFollowing(["a", "b"], ["B", "A"]);
+    assert.deepEqual(allMutual.nonFollowers, []);
+    assert.deepEqual(allMutual.mutuals, ["a", "b"]);
+    assert.deepEqual(allMutual.fans, []);
+  });
+});
+
+describe("username-only export formatters", () => {
+  const sample = compareFollowersAndFollowing(
+    ["mutual_user"],
+    ["mutual_user", "zoe_user", "alex_user"],
+    { ownUsername: "me_user" }
+  );
+
+  it("formats JSON with counts and usernames only", () => {
+    const jsonText = formatExportJson(sample);
+    const parsed = JSON.parse(jsonText);
+    assert.deepEqual(Object.keys(parsed).sort(), [
+      "counts",
+      "non_followers",
+      "username",
+    ]);
+    assert.equal(parsed.username, "me_user");
+    assert.deepEqual(parsed.non_followers, ["alex_user", "zoe_user"]);
+    assert.deepEqual(parsed.counts, {
+      following: 3,
+      followers: 1,
+      non_followers: 2,
+      mutuals: 1,
+      fans: 0,
+    });
+  });
+
+  it("formats CSV and TXT with usernames only", () => {
+    assert.equal(formatExportCsv(sample), "username\nalex_user\nzoe_user\n");
+    assert.equal(formatExportTxt(sample), "alex_user\nzoe_user\n");
+
+    const empty = compareFollowersAndFollowing(["a"], ["a"]);
+    assert.equal(formatExportCsv(empty), "username\n");
+    assert.equal(formatExportTxt(empty), "");
+  });
+});

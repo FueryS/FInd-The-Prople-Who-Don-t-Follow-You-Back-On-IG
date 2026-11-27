@@ -1,0 +1,129 @@
+/**
+ * Follower vs. following comparison, normalization, and username-only exports.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) {
+    module.exports = factory(require("./privacy.js"));
+  } else {
+    root.InstaScraperAnalyzer = factory(root.InstaScraperPrivacy);
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this, function (privacy) {
+  "use strict";
+
+  const { isValidUsername, normalizeUsername } = privacy;
+
+  function normalizeUsernameSet(usernames, ownNorm = null) {
+    const result = new Set();
+    for (const raw of usernames || []) {
+      if (typeof raw !== "string") {
+        continue;
+      }
+      const cleaned = raw.trim().replace(/^@+/, "").trim().toLowerCase();
+      if (!cleaned || !isValidUsername(cleaned)) {
+        continue;
+      }
+      const norm = normalizeUsername(cleaned);
+      if (ownNorm && norm === ownNorm) {
+        continue;
+      }
+      result.add(norm);
+    }
+    return result;
+  }
+
+  function compareFollowersAndFollowing(followers, following, options = {}) {
+    const { ownUsername = null } = options || {};
+    const ownNorm =
+      ownUsername && isValidUsername(ownUsername)
+        ? normalizeUsername(ownUsername)
+        : null;
+
+    const followerSet = normalizeUsernameSet(followers, ownNorm);
+    const followingSet = normalizeUsernameSet(following, ownNorm);
+
+    const nonFollowers = [];
+    const mutuals = [];
+    const fans = [];
+
+    for (const user of followingSet) {
+      if (followerSet.has(user)) {
+        mutuals.push(user);
+      } else {
+        nonFollowers.push(user);
+      }
+    }
+    for (const user of followerSet) {
+      if (!followingSet.has(user)) {
+        fans.push(user);
+      }
+    }
+
+    const sortedFollowers = Array.from(followerSet).sort();
+    const sortedFollowing = Array.from(followingSet).sort();
+    nonFollowers.sort();
+    mutuals.sort();
+    fans.sort();
+
+    return {
+      ownUsername: ownNorm,
+      followers: sortedFollowers,
+      following: sortedFollowing,
+      nonFollowers,
+      mutuals,
+      fans,
+      counts: {
+        following: sortedFollowing.length,
+        followers: sortedFollowers.length,
+        nonFollowers: nonFollowers.length,
+        mutuals: mutuals.length,
+        fans: fans.length,
+      },
+    };
+  }
+
+  function escapeCsvCell(value) {
+    const str = String(value ?? "");
+    const safe = /^[=+\-@\t\r]/.test(str) ? "'" + str : str;
+    if (/[",\r\n]/.test(safe)) {
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+    return safe;
+  }
+
+  function formatExportJson(result) {
+    const payload = {
+      username: result.ownUsername ?? null,
+      counts: {
+        following: result.counts?.following ?? (result.following || []).length,
+        followers: result.counts?.followers ?? (result.followers || []).length,
+        non_followers:
+          result.counts?.nonFollowers ?? (result.nonFollowers || []).length,
+        mutuals: result.counts?.mutuals ?? (result.mutuals || []).length,
+        fans: result.counts?.fans ?? (result.fans || []).length,
+      },
+      non_followers: [...(result.nonFollowers || [])],
+    };
+    return JSON.stringify(payload, null, 2) + "\n";
+  }
+
+  function formatExportCsv(result) {
+    const lines = ["username"];
+    for (const uname of result.nonFollowers || []) {
+      lines.push(escapeCsvCell(uname));
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function formatExportTxt(result) {
+    const list = result.nonFollowers || [];
+    return list.length > 0 ? list.join("\n") + "\n" : "";
+  }
+
+  return {
+    normalizeUsernameSet,
+    compareFollowersAndFollowing,
+    formatExportJson,
+    formatExportCsv,
+    formatExportTxt,
+  };
+});

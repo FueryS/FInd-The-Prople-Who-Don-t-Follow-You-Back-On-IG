@@ -1,0 +1,690 @@
+/**
+ * On-demand content script for InstaScraper (runs only when triggered by popup
+ * on https://www.instagram.com/*).
+ *
+ * Privacy guarantees:
+ *   - Reads ONLY `ds_user_id` and `csrftoken` cookies (never sessionid/other cookies).
+ *   - Reads optional own handle ONLY from <nav> / own profile path.
+ *   - Fetches ONLY https://www.instagram.com/api/v1/friendships/<own_user_id>/{followers,following}/
+ *     validated through ScopeGuard on every request, with fallback to scrolling
+ *     the user's own profile followers/following dialogs.
+ *   - Stores and emits ONLY normalized username strings and counts.
+ */
+(function () {
+  "use strict";
+
+  if (globalThis.__instaScraperContentLoaded) {
+    return;
+  }
+  globalThis.__instaScraperContentLoaded = true;
+
+  const extApi = typeof browser !== "undefined" ? browser : chrome;
+  const privacy = globalThis.InstaScraperPrivacy;
+  const extractor = globalThis.InstaScraperExtractor;
+  const analyzer = globalThis.InstaScraperAnalyzer;
+
+  const { ScopeGuard, PrivacyViolationError, isValidUsername, normalizeUsername, validateCookieName } =
+    privacy;
+  const {
+    extractUsernameFromHref,
+    extractUsernamesFromApiPayload,
+    extractUsernamesFromDialogElement,
+    extractOwnUsernameFromNavElement,
+  } = extractor;
+  const { compareFollowersAndFollowing } = analyzer;
+
+  class ApiFallbackError extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "ApiFallbackError";
+    }
+  }
+
+  class AuthRequiredError extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "AuthRequiredError";
+    }
+  }
+
+  let activeAbortController = null;
+
+  const state = {
+    status: "idle", // idle | scanning | completed | aborted | error
+    phase: "",
+    ownUsername: null,
+    followersCount: 0,
+    followingCount: 0,
+    nonFollowers: [],
+    mutuals: [],
+    fans: [],
+    counts: {
+      following: 0,
+      followers: 0,
+      nonFollowers: 0,
+      mutuals: 0,
+      fans: 0,
+    },
+    usedFallback: false,
+    error: null,
+  };
+
+  function getPublicState() {
+    return {
+      status: state.status,
+      phase: state.phase,
+      ownUsername: state.ownUsername,
+      followersCount: state.followersCount,
+      followingCount: state.followingCount,
+      nonFollowers: [...state.nonFollowers],
+      mutuals: [...state.mutuals],
+      fans: [...state.fans],
+      counts: { ...state.counts },
+      usedFallback: state.usedFallback,
+      error: state.error,
+    };
+  }
+
+  function broadcastProgress() {
+    try {
+      const maybePromise = extApi.runtime.sendMessage({
+        type: "SCAN_PROGRESS",
+        state: getPublicState(),
+      });
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {});
+      }
+    } catch {
+      // Popup may be closed; ignore.
+    }
+  }
+
+  function readCookieByExactName(targetName) {
+    validateCookieName(targetName);
+    const raw = document.cookie || "";
+    const pairs = raw.split(";");
+    for (const pair of pairs) {
+      const eqIdx = pair.indexOf("=");
+      if (eqIdx === -1) {
+        continue;
+      }
+      const key = pair.slice(0, eqIdx).trim();
+      if (key === targetName) {
+        const val = pair.slice(eqIdx + 1).trim();
+        try {
+          return decodeURIComponent(val);
+        } catch {
+          return val;
+        }
+      }
+    }
+    return null;
+  }
+
+  function discoverOwnUsernameOptional() {
+    const nav = document.querySelector('nav, [role="navigation"]');
+    if (nav) {
+      const fromNav = extractOwnUsernameFromNavElement(nav);
+      if (fromNav) {
+        return fromNav;
+      }
+    }
+
+    // If the user is already on their own profile or followers/following URL,
+    // extract the first path segment only if it is a valid non-reserved handle.
+    const segments = window.location.pathname.split("/").filter(Boolean);
+    if (
+      segments.length === 1 ||
+      (segments.length === 2 &&
+        (segments[1].toLowerCase() === "followers" ||
+          segments[1].toLowerCase() === "following"))
+    ) {
+      const candidate = extractUsernameFromHref("/" + segments[0] + "/");
+      if (candidate) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  function randomDelayMs(minMs, maxMs) {
+    return Math.floor(minMs + Math.random() * (maxMs - minMs));
+  }
+
+  function sleepAbortable(ms, signal) {
+    if (signal && signal.aborted) {
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (signal) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        resolve();
+      }, ms);
+
+      function onAbort() {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      }
+
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+
+  async function fetchFriendshipsList(
+    guard,
+    kind,
+    ownUserId,
+    csrfToken,
+    signal,
+    onProgress
+  ) {
+    const collected = new Set();
+    let cursor = null;
+    let page = 0;
+
+    while (true) {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      page += 1;
+
+      const params = new URLSearchParams({
+        count: "50",
+        search_surface: "follow_list_page",
+      });
+      if (cursor) {
+        params.set("max_id", cursor);
+      }
+
+      const url = `https://www.instagram.com/api/v1/friendships/${ownUserId}/${kind}/?${params.toString()}`;
+      guard.validateApiUrl(url);
+
+      const headers = {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-IG-App-ID": "936619743392459",
+      };
+      if (csrfToken) {
+        headers["X-CSRFToken"] = csrfToken;
+      }
+
+      let response = await fetch(url, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal,
+      });
+
+      if (response.status === 429) {
+        state.phase = `Rate limited on ${kind} (page ${page}); waiting politely...`;
+        broadcastProgress();
+        await sleepAbortable(5000, signal);
+        response = await fetch(url, {
+          method: "GET",
+          credentials: "include",
+          headers,
+          signal,
+        });
+      }
+
+      if (response.status === 401) {
+        throw new AuthRequiredError(
+          "Instagram session is not authenticated. Please log in and try again."
+        );
+      }
+
+      if (!response.ok) {
+        throw new ApiFallbackError(
+          `Friendships API returned HTTP ${response.status} for ${kind}.`
+        );
+      }
+
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (!contentType.includes("json")) {
+        throw new ApiFallbackError(
+          `Expected JSON response for ${kind}, received ${contentType || "unknown"}.`
+        );
+      }
+
+      let payload;
+      try {
+        payload = await response.json();
+      } catch {
+        throw new ApiFallbackError(`Failed to parse ${kind} JSON response.`);
+      }
+
+      if (!payload || !Array.isArray(payload.users)) {
+        if (payload && payload.require_login) {
+          throw new AuthRequiredError(
+            "Instagram requires login. Please sign in and retry."
+          );
+        }
+        throw new ApiFallbackError(
+          `Unexpected ${kind} API payload structure.`
+        );
+      }
+
+      const { usernames, nextMaxId } = extractUsernamesFromApiPayload(payload, {
+        ownUsername: guard.ownUsername,
+      });
+      // Drop payload reference promptly.
+      payload = null;
+
+      for (const uname of usernames) {
+        collected.add(uname);
+      }
+      onProgress(collected.size, page);
+
+      if (!nextMaxId || nextMaxId === cursor) {
+        break;
+      }
+      cursor = nextMaxId;
+
+      await sleepAbortable(randomDelayMs(900, 1700), signal);
+    }
+
+    return Array.from(collected);
+  }
+
+  function findDialogScrollContainer(dialog) {
+    const divs = dialog.querySelectorAll("div");
+    let best = null;
+    let bestHeight = 0;
+
+    for (const div of divs) {
+      const style = window.getComputedStyle(div);
+      const overflowY = style ? style.overflowY : "";
+      const isScrollable =
+        (overflowY === "auto" || overflowY === "scroll") &&
+        div.scrollHeight > div.clientHeight + 4;
+      if (isScrollable && div.scrollHeight > bestHeight) {
+        bestHeight = div.scrollHeight;
+        best = div;
+      }
+    }
+
+    if (!best) {
+      for (const div of divs) {
+        if (
+          div.scrollHeight > div.clientHeight + 20 &&
+          div.scrollHeight > bestHeight
+        ) {
+          bestHeight = div.scrollHeight;
+          best = div;
+        }
+      }
+    }
+    return best;
+  }
+
+  function closeOpenDialog() {
+    const dialog = document.querySelector('div[role="dialog"]');
+    if (!dialog) {
+      return;
+    }
+    const closeBtn = dialog.querySelector(
+      'button[aria-label="Close" i], svg[aria-label="Close" i]'
+    );
+    if (closeBtn) {
+      const clickable = closeBtn.closest("button") || closeBtn;
+      if (typeof clickable.click === "function") {
+        clickable.click();
+        return;
+      }
+    }
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true })
+    );
+  }
+
+  async function waitForSelector(selector, timeoutMs, signal) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      const el = document.querySelector(selector);
+      if (el) {
+        return el;
+      }
+      await sleepAbortable(250, signal);
+    }
+    return null;
+  }
+
+  function findOwnTabLink(ownUsername, kind) {
+    const anchors = document.querySelectorAll("a[href]");
+    for (const anchor of anchors) {
+      const href = anchor.getAttribute("href") || "";
+      const cleaned = href.split("?")[0].replace(/\/+$/, "").toLowerCase();
+      if (cleaned === `/${ownUsername}/${kind}`) {
+        return anchor;
+      }
+    }
+    return null;
+  }
+
+  async function ensureOwnProfileInSpa(guard, signal) {
+    const ownUsername = guard.ownUsername;
+    if (!ownUsername) {
+      throw new ApiFallbackError(
+        "Own username is unknown for dialog fallback. Open your Instagram profile page and try again."
+      );
+    }
+
+    if (findOwnTabLink(ownUsername, "followers") || findOwnTabLink(ownUsername, "following")) {
+      return;
+    }
+
+    const nav = document.querySelector('nav, [role="navigation"]');
+    if (nav) {
+      const profileLink = Array.from(nav.querySelectorAll('a[href^="/"]')).find(
+        (a) => extractUsernameFromHref(a.getAttribute("href") || "") === ownUsername
+      );
+      if (profileLink) {
+        const resolved = new URL(
+          profileLink.getAttribute("href"),
+          "https://www.instagram.com"
+        ).toString();
+        guard.validateNavigationUrl(resolved);
+        profileLink.click();
+
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          if (signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          if (
+            findOwnTabLink(ownUsername, "followers") ||
+            findOwnTabLink(ownUsername, "following")
+          ) {
+            return;
+          }
+          await sleepAbortable(250, signal);
+        }
+      }
+    }
+
+    throw new ApiFallbackError(
+      `Could not open @${ownUsername} profile in current tab. Navigate to https://www.instagram.com/${ownUsername}/ and scan again.`
+    );
+  }
+
+  async function scrapeViaOwnDialog(guard, kind, signal, onProgress) {
+    await ensureOwnProfileInSpa(guard, signal);
+    const ownUsername = guard.ownUsername;
+
+    closeOpenDialog();
+    await sleepAbortable(300, signal);
+
+    const link = findOwnTabLink(ownUsername, kind);
+    if (!link) {
+      throw new ApiFallbackError(
+        `Could not locate your ${kind} link on @${ownUsername}'s profile.`
+      );
+    }
+    const targetUrl = new URL(
+      link.getAttribute("href"),
+      "https://www.instagram.com"
+    ).toString();
+    guard.validateNavigationUrl(targetUrl);
+    link.click();
+
+    const dialog = await waitForSelector('div[role="dialog"]', 8000, signal);
+    if (!dialog) {
+      throw new ApiFallbackError(
+        `Timed out waiting for ${kind} dialog to open.`
+      );
+    }
+
+    const collected = new Set();
+    let idleRounds = 0;
+    const maxIdleScrolls = 6;
+
+    while (idleRounds < maxIdleScrolls) {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+
+      const prevSize = collected.size;
+      const batch = extractUsernamesFromDialogElement(dialog, {
+        ownUsername,
+        stopAtSuggested: true,
+      });
+      for (const uname of batch) {
+        collected.add(uname);
+      }
+
+      onProgress(collected.size);
+
+      if (collected.size > prevSize) {
+        idleRounds = 0;
+      } else {
+        idleRounds += 1;
+      }
+
+      const scroller = findDialogScrollContainer(dialog);
+      let atBottom = true;
+      if (scroller) {
+        const step = Math.max(Math.floor(scroller.clientHeight * 0.85), 360);
+        const beforeTop = scroller.scrollTop;
+        scroller.scrollTop = Math.min(
+          scroller.scrollTop + step,
+          scroller.scrollHeight
+        );
+        atBottom =
+          scroller.scrollTop + scroller.clientHeight >=
+            scroller.scrollHeight - 8 && scroller.scrollTop === beforeTop;
+      }
+
+      const loading = Boolean(
+        dialog.querySelector(
+          '[role="progressbar"], svg[aria-label*="Loading" i]'
+        )
+      );
+      if (atBottom && !loading && idleRounds >= 2) {
+        break;
+      }
+
+      await sleepAbortable(randomDelayMs(1100, 2100), signal);
+    }
+
+    closeOpenDialog();
+    return Array.from(collected);
+  }
+
+  async function collectList(
+    guard,
+    kind,
+    ownUserId,
+    csrfToken,
+    signal,
+    onProgress
+  ) {
+    try {
+      return await fetchFriendshipsList(
+        guard,
+        kind,
+        ownUserId,
+        csrfToken,
+        signal,
+        onProgress
+      );
+    } catch (err) {
+      if (
+        err instanceof AuthRequiredError ||
+        err instanceof PrivacyViolationError ||
+        err.name === "AbortError"
+      ) {
+        throw err;
+      }
+      state.usedFallback = true;
+      state.phase = `API fallback: scrolling own ${kind} dialog...`;
+      broadcastProgress();
+      return await scrapeViaOwnDialog(guard, kind, signal, (count) =>
+        onProgress(count, 0)
+      );
+    }
+  }
+
+  async function runScan() {
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeAbortController = controller;
+    const { signal } = controller;
+
+    state.status = "scanning";
+    state.phase = "Checking Instagram session...";
+    state.ownUsername = null;
+    state.followersCount = 0;
+    state.followingCount = 0;
+    state.nonFollowers = [];
+    state.mutuals = [];
+    state.fans = [];
+    state.counts = {
+      following: 0,
+      followers: 0,
+      nonFollowers: 0,
+      mutuals: 0,
+      fans: 0,
+    };
+    state.usedFallback = false;
+    state.error = null;
+    broadcastProgress();
+
+    try {
+      const dsUserId = readCookieByExactName("ds_user_id");
+      const csrfToken = readCookieByExactName("csrftoken");
+
+      if (!dsUserId || !/^[0-9]+$/.test(dsUserId)) {
+        throw new AuthRequiredError(
+          "Not logged in to Instagram (ds_user_id cookie missing). Please log in on www.instagram.com and try again."
+        );
+      }
+
+      const discoveredUsername = discoverOwnUsernameOptional();
+      const guard = new ScopeGuard({
+        ownUsername:
+          discoveredUsername && isValidUsername(discoveredUsername)
+            ? normalizeUsername(discoveredUsername)
+            : null,
+        ownUserId: dsUserId,
+      });
+
+      state.ownUsername = guard.ownUsername;
+      state.phase = "Fetching followers...";
+      broadcastProgress();
+
+      const followers = await collectList(
+        guard,
+        "followers",
+        dsUserId,
+        csrfToken,
+        signal,
+        (count, page) => {
+          state.followersCount = count;
+          state.phase = page
+            ? `Fetching followers (page ${page}, ${count} found)...`
+            : `Scanning followers dialog (${count} found)...`;
+          broadcastProgress();
+        }
+      );
+
+      await sleepAbortable(randomDelayMs(1000, 1800), signal);
+
+      state.phase = "Fetching following...";
+      broadcastProgress();
+
+      const following = await collectList(
+        guard,
+        "following",
+        dsUserId,
+        csrfToken,
+        signal,
+        (count, page) => {
+          state.followingCount = count;
+          state.phase = page
+            ? `Fetching following (page ${page}, ${count} found)...`
+            : `Scanning following dialog (${count} found)...`;
+          broadcastProgress();
+        }
+      );
+
+      const result = compareFollowersAndFollowing(followers, following, {
+        ownUsername: guard.ownUsername,
+      });
+
+      state.status = "completed";
+      state.ownUsername = result.ownUsername;
+      state.followersCount = result.counts.followers;
+      state.followingCount = result.counts.following;
+      state.nonFollowers = result.nonFollowers;
+      state.mutuals = result.mutuals;
+      state.fans = result.fans;
+      state.counts = result.counts;
+      state.phase = `Done — ${result.counts.nonFollowers} not following back`;
+      state.error = null;
+      broadcastProgress();
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        state.status = "aborted";
+        state.phase = "Scan stopped by user.";
+        state.error = null;
+      } else {
+        state.status = "error";
+        state.error =
+          err && err.message ? err.message : "Unexpected error during scan.";
+        state.phase = "Scan failed.";
+      }
+      broadcastProgress();
+    } finally {
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
+    }
+  }
+
+  extApi.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || typeof message.type !== "string") {
+      return false;
+    }
+
+    if (message.type === "PING") {
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === "GET_STATE") {
+      sendResponse({ ok: true, state: getPublicState() });
+      return false;
+    }
+
+    if (message.type === "START_SCAN") {
+      if (state.status !== "scanning") {
+        void runScan();
+      }
+      sendResponse({ ok: true, state: getPublicState() });
+      return false;
+    }
+
+    if (message.type === "ABORT_SCAN") {
+      if (activeAbortController) {
+        activeAbortController.abort();
+      }
+      if (state.status === "scanning") {
+        state.status = "aborted";
+        state.phase = "Scan stopped by user.";
+      }
+      sendResponse({ ok: true, state: getPublicState() });
+      return false;
+    }
+
+    return false;
+  });
+})();

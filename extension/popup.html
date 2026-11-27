@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InstaScraper</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon48.png" alt="InstaScraper" class="brand-icon" />
+          <div>
+            <h1 class="brand-title">InstaScraper</h1>
+            <p class="brand-subtitle">Local • Usernames Only</p>
+          </div>
+        </div>
+        <span id="accountBadge" class="account-badge hidden"></span>
+      </header>
+
+      <section class="controls">
+        <button id="scanBtn" class="btn btn-primary" type="button">
+          Scan
+        </button>
+        <button id="stopBtn" class="btn btn-danger" type="button" disabled>
+          Stop
+        </button>
+      </section>
+
+      <section id="statusBox" class="status-box" aria-live="polite">
+        <span id="statusDot" class="status-dot"></span>
+        <span id="statusText" class="status-text">Checking active tab...</span>
+      </section>
+
+      <section class="stats-grid" aria-label="Live counts">
+        <div class="stat-card">
+          <span class="stat-label">Following</span>
+          <span id="followingCount" class="stat-value">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Followers</span>
+          <span id="followersCount" class="stat-value">0</span>
+        </div>
+        <div class="stat-card stat-card-highlight">
+          <span class="stat-label">Not Following Back</span>
+          <span id="nonFollowersCount" class="stat-value">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Mutuals / Fans</span>
+          <span id="mutualsFansCount" class="stat-value">0 / 0</span>
+        </div>
+      </section>
+
+      <section class="list-section">
+        <div class="search-row">
+          <input
+            id="searchInput"
+            class="search-input"
+            type="search"
+            placeholder="Search non-followers..."
+            aria-label="Search non-followers usernames"
+            autocomplete="off"
+          />
+          <span id="filterCount" class="filter-count">0</span>
+        </div>
+
+        <div id="listContainer" class="list-container">
+          <div id="emptyState" class="empty-state">
+            Click <strong>Scan</strong> on <code>instagram.com</code> to find
+            accounts that don't follow you back.
+          </div>
+          <ul id="userList" class="user-list" aria-label="Non-followers list"></ul>
+        </div>
+      </section>
+
+      <footer class="export-bar">
+        <button id="copyBtn" class="btn btn-secondary" type="button" disabled>
+          Copy
+        </button>
+        <div class="export-group">
+          <button id="exportJsonBtn" class="btn btn-outline" type="button" disabled>
+            JSON
+          </button>
+          <button id="exportCsvBtn" class="btn btn-outline" type="button" disabled>
+            CSV
+          </button>
+          <button id="exportTxtBtn" class="btn btn-outline" type="button" disabled>
+            TXT
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <script src="lib/privacy.js"></script>
+    <script src="lib/analyzer.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
