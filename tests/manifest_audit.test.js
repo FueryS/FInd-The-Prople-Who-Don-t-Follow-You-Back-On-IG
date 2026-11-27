@@ -74,6 +74,7 @@ describe("manifests, icons, and Chrome/Firefox parity", () => {
       path.join("lib", "privacy.js"),
       path.join("lib", "extractor.js"),
       path.join("lib", "analyzer.js"),
+      path.join("lib", "tooltip.js"),
       path.join("icons", "icon16.png"),
       path.join("icons", "icon48.png"),
       path.join("icons", "icon128.png"),

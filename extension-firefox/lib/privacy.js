@@ -135,6 +135,7 @@
   const FRIENDSHIPS_API_RE =
     /^\/api\/v1\/friendships\/([0-9]+)\/(followers|following)\/?$/;
   const USER_INFO_API_RE = /^\/api\/v1\/users\/([0-9]+)\/info\/?$/;
+  const PROFILE_PAGE_RE = /^\/([a-z0-9._]{1,30})\/?$/;
   const OWN_PROFILE_PATH_RE =
     /^\/([a-z0-9._]{1,30})(?:\/(followers|following))?\/?$/;
 
@@ -537,10 +538,60 @@
       }
     }
 
+    validateProfileCountPageUrl(url) {
+      if (!this._allowFollowerCountLookup) {
+        throw new PrivacyViolationError(
+          `Blocked profile follower-count page lookup (filter disabled): ${url}`
+        );
+      }
+
+      const { parsed, scheme, hostname, normPath } = parseAndNormalizeUrl(url);
+
+      if (scheme !== "https" || !ALLOWED_INSTAGRAM_HOSTS.has(hostname)) {
+        throw new PrivacyViolationError(
+          `Blocked non-Instagram profile count page URL: ${url}`
+        );
+      }
+      if (isBlockedPath(normPath)) {
+        throw new PrivacyViolationError(
+          `Blocked forbidden profile count page path (${normPath}): ${url}`
+        );
+      }
+
+      const keys = Array.from(parsed.searchParams.keys());
+      if (keys.length > 0 || parsed.search) {
+        throw new PrivacyViolationError(
+          `Blocked unexpected query parameters on profile count page: ${url}`
+        );
+      }
+
+      const match = PROFILE_PAGE_RE.exec(normPath.toLowerCase());
+      if (!match || !isValidUsername(match[1])) {
+        throw new PrivacyViolationError(
+          `Blocked invalid or non-profile path for follower count lookup: ${url}`
+        );
+      }
+
+      return url;
+    }
+
+    isAllowedProfileCountPageUrl(url) {
+      try {
+        this.validateProfileCountPageUrl(url);
+        return true;
+      } catch (err) {
+        if (err instanceof PrivacyViolationError) {
+          return false;
+        }
+        throw err;
+      }
+    }
+
     isAllowedUrl(url, options = {}) {
       return (
         this.isAllowedApiUrl(url) ||
         this.isAllowedProfileCountApiUrl(url) ||
+        this.isAllowedProfileCountPageUrl(url) ||
         this.isAllowedNavigationUrl(url, options)
       );
     }

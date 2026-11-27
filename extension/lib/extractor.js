@@ -446,21 +446,40 @@
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return ids;
     }
+
+    const recordId = (uname, pk) => {
+      if (
+        typeof uname === "string" &&
+        isValidUsername(uname) &&
+        pk !== undefined &&
+        pk !== null &&
+        /^[0-9]+$/.test(String(pk).trim())
+      ) {
+        ids[normalizeUsername(uname)] = String(pk).trim();
+      }
+    };
+
     if (Array.isArray(payload.users)) {
       for (const user of payload.users) {
         if (!user || typeof user !== "object") {
           continue;
         }
-        const uname = user.username;
-        const pk = user.pk ?? user.id;
-        if (
-          typeof uname === "string" &&
-          isValidUsername(uname) &&
-          pk !== undefined &&
-          pk !== null &&
-          /^[0-9]+$/.test(String(pk).trim())
-        ) {
-          ids[normalizeUsername(uname)] = String(pk).trim();
+        recordId(user.username, user.pk ?? user.pk_id ?? user.id);
+      }
+    }
+
+    const userObj = payload.data && payload.data.user;
+    if (userObj && typeof userObj === "object") {
+      for (const edgeKey of ["edge_followed_by", "edge_follow"]) {
+        const edgeContainer = userObj[edgeKey];
+        if (!edgeContainer || !Array.isArray(edgeContainer.edges)) {
+          continue;
+        }
+        for (const edge of edgeContainer.edges) {
+          const node = edge && edge.node;
+          if (node && typeof node === "object") {
+            recordId(node.username, node.pk ?? node.pk_id ?? node.id);
+          }
         }
       }
     }
@@ -472,6 +491,10 @@
     expectedUsername = null
   ) {
     const userObj =
+      (payload &&
+        payload.data &&
+        payload.data.xdt_api__v1__users__web_profile_info &&
+        payload.data.xdt_api__v1__users__web_profile_info.user) ||
       (payload && payload.data && payload.data.user) ||
       (payload && payload.graphql && payload.graphql.user) ||
       (payload && payload.user) ||
@@ -483,13 +506,10 @@
       typeof userObj.username === "string" && isValidUsername(userObj.username)
         ? normalizeUsername(userObj.username)
         : null;
-    if (
-      expectedUsername &&
-      isValidUsername(expectedUsername) &&
-      uname &&
-      uname !== normalizeUsername(expectedUsername)
-    ) {
-      return null;
+    if (expectedUsername && isValidUsername(expectedUsername)) {
+      if (!uname || uname !== normalizeUsername(expectedUsername)) {
+        return null;
+      }
     }
 
     const rawCount =
@@ -511,6 +531,279 @@
       followerCount,
       isVerified,
     };
+  }
+
+  function parseCompactFollowerCount(raw) {
+    if (typeof raw === "number") {
+      return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : null;
+    }
+    if (typeof raw !== "string") {
+      return null;
+    }
+    const compact = raw.trim().replace(/[\s\u00a0\u202f]+/g, "");
+    if (!compact) {
+      return null;
+    }
+    const match = /^([0-9][0-9.,]*)([kmb])?$/i.exec(compact);
+    if (!match) {
+      return null;
+    }
+
+    const numStr = match[1];
+    const suffix = (match[2] || "").toUpperCase();
+    const multipliers = { "": 1, K: 1e3, M: 1e6, B: 1e9 };
+    const mult = multipliers[suffix];
+    if (!mult) {
+      return null;
+    }
+
+    let normalized = null;
+    if (suffix) {
+      const hasComma = numStr.includes(",");
+      const hasDot = numStr.includes(".");
+      if (hasComma && hasDot) {
+        const lastComma = numStr.lastIndexOf(",");
+        const lastDot = numStr.lastIndexOf(".");
+        if (lastComma > lastDot) {
+          normalized = numStr.replace(/\./g, "").replace(",", ".");
+        } else {
+          normalized = numStr.replace(/,/g, "");
+        }
+      } else if (hasComma) {
+        if (/^\d{1,3}(,\d{3})+$/.test(numStr)) {
+          normalized = numStr.replace(/,/g, "");
+        } else if (/^\d+,\d{1,2}$/.test(numStr)) {
+          normalized = numStr.replace(",", ".");
+        } else {
+          return null;
+        }
+      } else if (hasDot) {
+        if (/^\d+(\.\d{1,3})?$/.test(numStr)) {
+          normalized = numStr;
+        } else if (/^\d{1,3}(\.\d{3}){2,}$/.test(numStr)) {
+          normalized = numStr.replace(/\./g, "");
+        } else {
+          return null;
+        }
+      } else {
+        normalized = numStr;
+      }
+    } else if (/^\d+$/.test(numStr)) {
+      normalized = numStr;
+    } else if (/^\d{1,3}(,\d{3})+$/.test(numStr)) {
+      normalized = numStr.replace(/,/g, "");
+    } else if (/^\d{1,3}(\.\d{3})+$/.test(numStr)) {
+      normalized = numStr.replace(/\./g, "");
+    } else {
+      return null;
+    }
+
+    const value = Number(normalized) * mult;
+    if (!Number.isFinite(value) || value < 0) {
+      return null;
+    }
+    return Math.round(value);
+  }
+
+  function findUserCountsInJsonNode(rootNode, expectedNorm) {
+    if (!rootNode || typeof rootNode !== "object") {
+      return null;
+    }
+    const stack = [{ node: rootNode, depth: 0 }];
+    let visited = 0;
+    const maxNodes = 40000;
+
+    while (stack.length > 0 && visited < maxNodes) {
+      const { node, depth } = stack.pop();
+      visited += 1;
+      if (!node || typeof node !== "object" || depth > 30) {
+        continue;
+      }
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i -= 1) {
+          const item = node[i];
+          if (item && typeof item === "object") {
+            stack.push({ node: item, depth: depth + 1 });
+          }
+        }
+        continue;
+      }
+
+      if (typeof node.username === "string" && isValidUsername(node.username)) {
+        const uname = normalizeUsername(node.username);
+        const rawCount =
+          node.edge_followed_by &&
+          typeof node.edge_followed_by.count === "number"
+            ? node.edge_followed_by.count
+            : typeof node.follower_count === "number"
+            ? node.follower_count
+            : null;
+        if (
+          typeof rawCount === "number" &&
+          Number.isFinite(rawCount) &&
+          rawCount >= 0 &&
+          (!expectedNorm || uname === expectedNorm)
+        ) {
+          return {
+            username: uname,
+            followerCount: Math.floor(rawCount),
+            isVerified:
+              typeof node.is_verified === "boolean" ? node.is_verified : null,
+          };
+        }
+      }
+
+      const keys = Object.keys(node);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const child = node[keys[i]];
+        if (child && typeof child === "object") {
+          stack.push({ node: child, depth: depth + 1 });
+        }
+      }
+    }
+    return null;
+  }
+
+  function extractProfileCountsFromHtml(html, expectedUsername = null) {
+    if (typeof html !== "string" || !html.trim()) {
+      return null;
+    }
+    const expectedNorm =
+      expectedUsername && isValidUsername(expectedUsername)
+        ? normalizeUsername(expectedUsername)
+        : null;
+
+    const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+    let scriptMatch;
+    while ((scriptMatch = scriptRe.exec(html)) !== null) {
+      const attrs = scriptMatch[1] || "";
+      const scriptType = getAttributeValue(attrs, "type").trim().toLowerCase();
+      if (scriptType !== "application/json") {
+        continue;
+      }
+      const body = scriptMatch[2] || "";
+      if (
+        !body.includes("edge_followed_by") &&
+        !body.includes("follower_count")
+      ) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(body);
+        const direct = extractProfileCountsFromWebInfoPayload(
+          parsed,
+          expectedNorm
+        );
+        if (direct && typeof direct.followerCount === "number") {
+          return direct;
+        }
+        const nested = findUserCountsInJsonNode(parsed, expectedNorm);
+        if (nested && typeof nested.followerCount === "number") {
+          return nested;
+        }
+      } catch {
+        // Ignore malformed JSON script tags.
+      }
+    }
+
+    const metaDescriptions = [];
+    const identityTexts = [];
+    const canonicalUsernames = [];
+
+    const metaRe = /<meta\b([^>]+)>/gi;
+    let metaMatch;
+    while ((metaMatch = metaRe.exec(html)) !== null) {
+      const attrs = metaMatch[1] || "";
+      const name = getAttributeValue(attrs, "name").trim().toLowerCase();
+      const prop = getAttributeValue(attrs, "property").trim().toLowerCase();
+      const content = getAttributeValue(attrs, "content");
+      if (!content) {
+        continue;
+      }
+      if (name === "description" || prop === "og:description") {
+        metaDescriptions.push(content);
+        identityTexts.push(content);
+      } else if (prop === "og:title" || name === "twitter:title") {
+        identityTexts.push(content);
+      } else if (prop === "og:url") {
+        const uname = extractUsernameFromHref(content);
+        if (uname) {
+          canonicalUsernames.push(uname);
+        }
+      }
+    }
+
+    const linkRe = /<link\b([^>]+)>/gi;
+    let linkMatch;
+    while ((linkMatch = linkRe.exec(html)) !== null) {
+      const attrs = linkMatch[1] || "";
+      const rel = getAttributeValue(attrs, "rel").trim().toLowerCase();
+      if (rel === "canonical") {
+        const href = getAttributeValue(attrs, "href");
+        const uname = extractUsernameFromHref(href);
+        if (uname) {
+          canonicalUsernames.push(uname);
+        }
+      }
+    }
+
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+    if (titleMatch && titleMatch[1]) {
+      identityTexts.push(decodeHtmlEntities(titleMatch[1]));
+    }
+
+    let resolvedUsername = expectedNorm;
+    if (expectedNorm) {
+      let confirmed = canonicalUsernames.includes(expectedNorm);
+      let sawConflictingCanonical =
+        canonicalUsernames.length > 0 && !confirmed;
+      if (sawConflictingCanonical) {
+        return null;
+      }
+
+      const mentionedHandles = [];
+      const handleRe = /\(@([a-z0-9._]{1,30})\)/gi;
+      for (const txt of identityTexts) {
+        let hm;
+        handleRe.lastIndex = 0;
+        while ((hm = handleRe.exec(txt)) !== null) {
+          if (isValidUsername(hm[1])) {
+            mentionedHandles.push(normalizeUsername(hm[1]));
+          }
+        }
+      }
+      if (mentionedHandles.includes(expectedNorm)) {
+        confirmed = true;
+      } else if (mentionedHandles.length > 0) {
+        return null;
+      }
+
+      if (!confirmed) {
+        return null;
+      }
+    } else if (canonicalUsernames.length > 0) {
+      resolvedUsername = canonicalUsernames[0];
+    }
+
+    const metaFollowerRe =
+      /(?:^|[\s,(])([0-9][0-9.,\u00a0\u202f]*(?:\s*[KMBkmb])?)\s+(?:Followers?|Seguidores|Abonn[eé]s|Abonnenten|Seguaci|Volgers|Takip[çc]i|Obserwuj[aą]cych)\b/i;
+
+    for (const desc of metaDescriptions) {
+      const m = metaFollowerRe.exec(desc);
+      if (!m) {
+        continue;
+      }
+      const parsedCount = parseCompactFollowerCount(m[1]);
+      if (typeof parsedCount === "number") {
+        return {
+          username: resolvedUsername,
+          followerCount: parsedCount,
+          isVerified: null,
+        };
+      }
+    }
+
+    return null;
   }
 
   function extractOwnUsernameFromNavElement(navEl) {
@@ -584,6 +877,8 @@
     extractUsernamesFromApiPayload,
     extractUserIdsFromApiPayload,
     extractProfileCountsFromWebInfoPayload,
+    parseCompactFollowerCount,
+    extractProfileCountsFromHtml,
     extractOwnUsernameFromNavElement,
     extractOwnUsernameFromNavHtml,
   };

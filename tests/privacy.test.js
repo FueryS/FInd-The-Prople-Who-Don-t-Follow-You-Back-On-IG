@@ -300,4 +300,62 @@ describe("Cookie and user-record privacy guards", () => {
       );
     }
   });
+
+  it("allows single-segment profile count HTML lookup ONLY when allowFollowerCountLookup is enabled", () => {
+    const disabledGuard = new ScopeGuard({
+      ownUsername: "alice",
+      ownUserId: "555000111",
+    });
+    const pageUrl = "https://www.instagram.com/0x_riq/";
+    assert.equal(disabledGuard.isAllowedProfileCountPageUrl(pageUrl), false);
+    assert.throws(
+      () => disabledGuard.validateProfileCountPageUrl(pageUrl),
+      PrivacyViolationError
+    );
+
+    const enabledGuard = new ScopeGuard({
+      ownUsername: "alice",
+      ownUserId: "555000111",
+      allowFollowerCountLookup: true,
+    });
+    assert.equal(enabledGuard.isAllowedProfileCountPageUrl(pageUrl), true);
+    assert.equal(enabledGuard.validateProfileCountPageUrl(pageUrl), pageUrl);
+    assert.equal(
+      enabledGuard.isAllowedProfileCountPageUrl("https://instagram.com/bob.1"),
+      true
+    );
+    // Navigation guard must STILL block other users' profiles even during count lookup.
+    assert.equal(enabledGuard.isAllowedNavigationUrl(pageUrl), false);
+
+    for (const bad of [
+      "https://www.instagram.com/",
+      "https://www.instagram.com/direct/",
+      "https://www.instagram.com/direct/inbox/",
+      "https://www.instagram.com/explore/",
+      "https://www.instagram.com/reels/",
+      "https://www.instagram.com/stories/0x_riq/",
+      "https://www.instagram.com/p/Cx12345/",
+      "https://www.instagram.com/accounts/login/",
+      "https://www.instagram.com/api/v1/direct_v2/inbox/",
+      "https://www.instagram.com/0x_riq/followers/",
+      "https://www.instagram.com/0x_riq/following/",
+      "https://www.instagram.com/0x_riq/saved/",
+      "https://www.instagram.com/0x_riq/?__a=1",
+      "https://www.instagram.com/0x_riq/?hl=en",
+      "https://www.instagram.com/@0x_riq/",
+      "https://www.instagram.com/0x_riq/../direct/inbox/",
+      "http://www.instagram.com/0x_riq/",
+      "https://evil.example.com/0x_riq/",
+    ]) {
+      assert.equal(
+        enabledGuard.isAllowedProfileCountPageUrl(bad),
+        false,
+        `should block profile count page: ${bad}`
+      );
+      assert.throws(
+        () => enabledGuard.validateProfileCountPageUrl(bad),
+        PrivacyViolationError
+      );
+    }
+  });
 });

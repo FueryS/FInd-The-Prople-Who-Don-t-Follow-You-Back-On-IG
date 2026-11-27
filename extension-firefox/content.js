@@ -31,6 +31,7 @@
     extractUserIdsFromApiPayload,
     extractUsernamesFromDialogElement,
     extractProfileCountsFromWebInfoPayload,
+    extractProfileCountsFromHtml,
     extractOwnUsernameFromNavElement,
   } = extractor;
   const { compareFollowersAndFollowing } = analyzer;
@@ -85,8 +86,10 @@
           isVerified:
             typeof entry.isVerified === "boolean" ? entry.isVerified : null,
           followerCount:
-            typeof entry.followerCount === "number"
-              ? entry.followerCount
+            typeof entry.followerCount === "number" &&
+            Number.isFinite(entry.followerCount) &&
+            entry.followerCount >= 0
+              ? Math.floor(entry.followerCount)
               : null,
         };
       }
@@ -109,8 +112,10 @@
             ? entry.isVerified
             : prev.isVerified,
         followerCount:
-          typeof entry.followerCount === "number"
-            ? entry.followerCount
+          typeof entry.followerCount === "number" &&
+          Number.isFinite(entry.followerCount) &&
+          entry.followerCount >= 0
+            ? Math.floor(entry.followerCount)
             : prev.followerCount,
       };
     }
@@ -199,6 +204,63 @@
     return null;
   }
 
+  function readWwwClaim() {
+    try {
+      const storage =
+        typeof window !== "undefined" && window.sessionStorage
+          ? window.sessionStorage
+          : typeof globalThis !== "undefined" && globalThis.sessionStorage
+          ? globalThis.sessionStorage
+          : null;
+      const val = storage && storage.getItem("www-claim-v2");
+      if (val && typeof val === "string") {
+        return val;
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+    return "0";
+  }
+
+  function updateWwwClaimFromResponse(response) {
+    try {
+      const claim =
+        response &&
+        response.headers &&
+        typeof response.headers.get === "function"
+          ? response.headers.get("x-ig-set-www-claim")
+          : null;
+      if (!claim) {
+        return;
+      }
+      const storage =
+        typeof window !== "undefined" && window.sessionStorage
+          ? window.sessionStorage
+          : typeof globalThis !== "undefined" && globalThis.sessionStorage
+          ? globalThis.sessionStorage
+          : null;
+      if (storage) {
+        storage.setItem("www-claim-v2", claim);
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+
+  function buildApiHeaders(csrfToken, acceptHeader = "application/json") {
+    const headers = {
+      Accept: acceptHeader,
+      "X-Requested-With": "XMLHttpRequest",
+      "X-IG-App-ID": "936619743392459",
+      "X-ASBD-ID": "129477",
+      "X-IG-WWW-Claim": readWwwClaim(),
+    };
+    if (csrfToken) {
+      headers["X-CSRFToken"] = csrfToken;
+    }
+    return headers;
+  }
+
   function randomDelayMs(minMs, maxMs) {
     return Math.floor(minMs + Math.random() * (maxMs - minMs));
   }
@@ -255,21 +317,17 @@
       const url = `https://www.instagram.com/api/v1/friendships/${ownUserId}/${kind}/?${params.toString()}`;
       guard.validateApiUrl(url);
 
-      const headers = {
-        Accept: "application/json",
-        "X-Requested-With": "XMLHttpRequest",
-        "X-IG-App-ID": "936619743392459",
-      };
-      if (csrfToken) {
-        headers["X-CSRFToken"] = csrfToken;
-      }
+      const headers = buildApiHeaders(csrfToken, "application/json");
 
       let response = await fetch(url, {
         method: "GET",
         credentials: "include",
+        referrer: "https://www.instagram.com/",
+        redirect: "manual",
         headers,
         signal,
       });
+      updateWwwClaimFromResponse(response);
 
       if (response.status === 429) {
         state.phase = `Rate limited on ${kind} (page ${page}); waiting politely...`;
@@ -278,9 +336,18 @@
         response = await fetch(url, {
           method: "GET",
           credentials: "include",
-          headers,
+          referrer: "https://www.instagram.com/",
+          redirect: "manual",
+          headers: buildApiHeaders(csrfToken, "application/json"),
           signal,
         });
+        updateWwwClaimFromResponse(response);
+      }
+
+      if (response.type === "opaqueredirect") {
+        throw new ApiFallbackError(
+          `Friendships API redirected for ${kind}; falling back to dialog.`
+        );
       }
 
       if (response.status === 401) {
@@ -641,55 +708,64 @@
   ) {
     guard.validateProfileCountApiUrl(url);
 
-    const headers = {
-      Accept: "*/*",
-      "X-Requested-With": "XMLHttpRequest",
-      "X-IG-App-ID": "936619743392459",
-      "X-ASBD-ID": "198387",
-    };
-    if (csrfToken) {
-      headers["X-CSRFToken"] = csrfToken;
-    }
+    const doFetch = async () =>
+      fetch(url, {
+        method: "GET",
+        credentials: "include",
+        referrer: "https://www.instagram.com/",
+        redirect: "manual",
+        headers: buildApiHeaders(csrfToken, "*/*"),
+        signal,
+      });
 
-    let response = await fetch(url, {
-      method: "GET",
-      credentials: "include",
-      headers,
-      signal,
-    });
+    let response;
+    try {
+      response = await doFetch();
+    } catch (err) {
+      if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
+        throw err;
+      }
+      return { ok: false, status: 0, rateLimited: false, counts: null };
+    }
+    updateWwwClaimFromResponse(response);
 
     if (response.status === 429) {
       state.phase = `Rate limited checking @${expectedUsername}; waiting politely...`;
       broadcastProgress();
       await sleepAbortable(5000, signal);
-      response = await fetch(url, {
-        method: "GET",
-        credentials: "include",
-        headers,
-        signal,
-      });
+      try {
+        response = await doFetch();
+      } catch (err) {
+        if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
+          throw err;
+        }
+        return { ok: false, status: 0, rateLimited: true, counts: null };
+      }
+      updateWwwClaimFromResponse(response);
+      if (response.status === 429) {
+        return { ok: false, status: 429, rateLimited: true, counts: null };
+      }
     }
 
-    if (response.status === 401) {
-      throw new AuthRequiredError(
-        "Instagram session is not authenticated. Please log in and try again."
-      );
-    }
-
-    if (!response.ok) {
-      return { ok: false, status: response.status, counts: null };
+    if (response.type === "opaqueredirect" || !response.ok) {
+      return {
+        ok: false,
+        status: response.status || 0,
+        rateLimited: false,
+        counts: null,
+      };
     }
 
     const contentType = (response.headers.get("content-type") || "").toLowerCase();
     if (!contentType.includes("json")) {
-      return { ok: false, status: response.status, counts: null };
+      return { ok: false, status: response.status, rateLimited: false, counts: null };
     }
 
     let payload;
     try {
       payload = await response.json();
     } catch {
-      return { ok: false, status: response.status, counts: null };
+      return { ok: false, status: response.status, rateLimited: false, counts: null };
     }
 
     const counts = extractProfileCountsFromWebInfoPayload(
@@ -698,28 +774,243 @@
     );
     payload = null;
     if (!counts || typeof counts.followerCount !== "number") {
-      return { ok: false, status: response.status, counts };
+      return { ok: false, status: response.status, rateLimited: false, counts };
     }
-    return { ok: true, status: response.status, counts };
+    return { ok: true, status: response.status, rateLimited: false, counts };
   }
 
-  async function fetchSingleProfileCount(guard, username, csrfToken, signal) {
-    const webInfoUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
+  async function fetchCountFromHtmlPage(
+    guard,
+    username,
+    signal,
+    endpointState = null
+  ) {
+    const pageUrl = `https://www.instagram.com/${encodeURIComponent(
       username
-    )}`;
-    const primary = await fetchCountFromEndpoint(
-      guard,
-      webInfoUrl,
-      username,
-      csrfToken,
-      signal
-    );
-    if (primary.ok && primary.counts) {
-      return primary.counts;
+    )}/`;
+    guard.validateProfileCountPageUrl(pageUrl);
+
+    const tryHtmlFetch = async (credentialsMode) => {
+      const doFetch = async () =>
+        fetch(pageUrl, {
+          method: "GET",
+          credentials: credentialsMode,
+          referrer: "https://www.instagram.com/",
+          redirect: "manual",
+          headers: {
+            Accept:
+              "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          },
+          signal,
+        });
+
+      let response;
+      try {
+        response = await doFetch();
+      } catch (err) {
+        if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
+          throw err;
+        }
+        return {
+          ok: false,
+          status: 0,
+          redirected: false,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+
+      if (response.status === 429) {
+        state.phase = `Rate limited checking @${username}; waiting politely...`;
+        broadcastProgress();
+        await sleepAbortable(5000, signal);
+        try {
+          response = await doFetch();
+        } catch (err) {
+          if ((signal && signal.aborted) || (err && err.name === "AbortError")) {
+            throw err;
+          }
+          return {
+            ok: false,
+            status: 0,
+            redirected: false,
+            rateLimited: true,
+            counts: null,
+          };
+        }
+        if (response.status === 429) {
+          return {
+            ok: false,
+            status: 429,
+            redirected: false,
+            rateLimited: true,
+            counts: null,
+          };
+        }
+      }
+
+      if (response.type === "opaqueredirect") {
+        return {
+          ok: false,
+          status: response.status || 0,
+          redirected: true,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+
+      if (!response.ok) {
+        return {
+          ok: false,
+          status: response.status || 0,
+          redirected: false,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+
+      const contentType = (
+        response.headers.get("content-type") || ""
+      ).toLowerCase();
+      if (contentType && !contentType.includes("html")) {
+        return {
+          ok: false,
+          status: response.status,
+          redirected: false,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+
+      let html = null;
+      try {
+        html = await response.text();
+      } catch {
+        return {
+          ok: false,
+          status: response.status,
+          redirected: false,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+
+      const counts = extractProfileCountsFromHtml(html, username);
+      html = null;
+      if (!counts || typeof counts.followerCount !== "number") {
+        return {
+          ok: false,
+          status: response.status,
+          redirected: false,
+          rateLimited: false,
+          counts: null,
+        };
+      }
+      return {
+        ok: true,
+        status: response.status,
+        redirected: false,
+        rateLimited: false,
+        counts,
+      };
+    };
+
+    const authed = await tryHtmlFetch("include");
+    if (authed.ok && authed.counts) {
+      return authed;
+    }
+
+    if (
+      (!endpointState || !endpointState.skipAnonHtml) &&
+      !authed.redirected &&
+      !authed.rateLimited &&
+      authed.status !== 401 &&
+      authed.status !== 403 &&
+      authed.status !== 404
+    ) {
+      const anon = await tryHtmlFetch("omit");
+      if (anon.ok && anon.counts) {
+        if (endpointState) {
+          endpointState.anonHtmlFailures = 0;
+          endpointState.anonHtmlSucceeded = true;
+        }
+        return anon;
+      }
+      if (endpointState && !endpointState.anonHtmlSucceeded && anon.redirected) {
+        endpointState.anonHtmlFailures += 1;
+        if (endpointState.anonHtmlFailures >= 3) {
+          endpointState.skipAnonHtml = true;
+        }
+      }
+      return anon.rateLimited ? anon : authed;
+    }
+
+    return authed;
+  }
+
+  async function fetchSingleProfileCount(
+    guard,
+    username,
+    csrfToken,
+    signal,
+    endpointState = null
+  ) {
+    let bestPartial = null;
+    const mergePartial = (counts) => {
+      if (!counts || typeof counts !== "object") {
+        return;
+      }
+      if (!bestPartial) {
+        bestPartial = counts;
+      } else if (
+        bestPartial.isVerified === null &&
+        typeof counts.isVerified === "boolean"
+      ) {
+        bestPartial = { ...bestPartial, isVerified: counts.isVerified };
+      }
+    };
+
+    let sawRateLimitOrBlock = false;
+
+    if (!endpointState || !endpointState.skipWebInfo) {
+      const webInfoUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
+        username
+      )}`;
+      const primary = await fetchCountFromEndpoint(
+        guard,
+        webInfoUrl,
+        username,
+        csrfToken,
+        signal
+      );
+      if (primary.ok && primary.counts) {
+        if (endpointState) {
+          endpointState.webInfoFailures = 0;
+          endpointState.webInfoSucceeded = true;
+          endpointState.consecutiveRateLimits = 0;
+        }
+        return primary.counts;
+      }
+      mergePartial(primary.counts);
+      if (primary.rateLimited) {
+        sawRateLimitOrBlock = true;
+      }
+      if (endpointState && !endpointState.webInfoSucceeded) {
+        if (primary.status !== 404) {
+          endpointState.webInfoFailures += 1;
+        }
+        if (endpointState.webInfoFailures >= 3) {
+          endpointState.skipWebInfo = true;
+        }
+      }
     }
 
     const pk = userPkMap[username];
-    if (pk && /^[0-9]+$/.test(pk)) {
+    if (
+      pk &&
+      /^[0-9]+$/.test(pk) &&
+      (!endpointState || !endpointState.skipUserInfo)
+    ) {
       const userInfoUrl = `https://www.instagram.com/api/v1/users/${pk}/info/`;
       const fallback = await fetchCountFromEndpoint(
         guard,
@@ -729,14 +1020,58 @@
         signal
       );
       if (fallback.ok && fallback.counts) {
+        if (endpointState) {
+          endpointState.userInfoFailures = 0;
+          endpointState.userInfoSucceeded = true;
+          endpointState.consecutiveRateLimits = 0;
+        }
         return fallback.counts;
       }
-      if (fallback.counts && !primary.counts) {
-        return fallback.counts;
+      mergePartial(fallback.counts);
+      if (fallback.rateLimited) {
+        sawRateLimitOrBlock = true;
+      }
+      if (endpointState && !endpointState.userInfoSucceeded) {
+        if (fallback.status !== 404) {
+          endpointState.userInfoFailures += 1;
+        }
+        if (endpointState.userInfoFailures >= 3) {
+          endpointState.skipUserInfo = true;
+        }
       }
     }
 
-    return primary.counts;
+    const htmlRes = await fetchCountFromHtmlPage(
+      guard,
+      username,
+      signal,
+      endpointState
+    );
+    if (htmlRes.ok && htmlRes.counts) {
+      if (endpointState) {
+        endpointState.consecutiveRateLimits = 0;
+      }
+      const resolved = { ...htmlRes.counts };
+      if (
+        resolved.isVerified === null &&
+        bestPartial &&
+        typeof bestPartial.isVerified === "boolean"
+      ) {
+        resolved.isVerified = bestPartial.isVerified;
+      }
+      return resolved;
+    }
+    if (htmlRes.rateLimited || htmlRes.redirected) {
+      sawRateLimitOrBlock = true;
+    }
+
+    if (endpointState && sawRateLimitOrBlock) {
+      endpointState.consecutiveRateLimits += 1;
+    } else if (endpointState) {
+      endpointState.consecutiveRateLimits = 0;
+    }
+
+    return bestPartial;
   }
 
   async function enrichFollowerCounts(
@@ -769,6 +1104,19 @@
 
     guard.setAllowFollowerCountLookup(true);
 
+    const endpointState = {
+      webInfoFailures: 0,
+      webInfoSucceeded: false,
+      skipWebInfo: false,
+      userInfoFailures: 0,
+      userInfoSucceeded: false,
+      skipUserInfo: false,
+      anonHtmlFailures: 0,
+      anonHtmlSucceeded: false,
+      skipAnonHtml: false,
+      consecutiveRateLimits: 0,
+    };
+
     for (let idx = 0; idx < pending.length; idx += 1) {
       if (signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
@@ -781,7 +1129,8 @@
         guard,
         uname,
         csrfToken,
-        signal
+        signal,
+        endpointState
       );
       if (info && typeof info.followerCount === "number") {
         state.countsSucceeded += 1;
@@ -805,8 +1154,17 @@
       state.countsChecked = idx + 1;
       broadcastProgress();
 
+      if (
+        endpointState.consecutiveRateLimits >= 5 &&
+        state.countsSucceeded === 0
+      ) {
+        const remaining = pending.length - (idx + 1);
+        state.countsFailed += remaining;
+        break;
+      }
+
       if (idx + 1 < pending.length) {
-        await sleepAbortable(randomDelayMs(450, 900), signal);
+        await sleepAbortable(randomDelayMs(800, 1400), signal);
       }
     }
   }
@@ -934,7 +1292,12 @@
         state.countsSucceeded === 0
       ) {
         state.phase =
-          "Done — Instagram blocked follower count lookups (showing list without count filter).";
+          "Done — follower count lookups failed; unverified accounts remain hidden while Followers < filter is active.";
+      } else if (
+        maxFollowers !== null &&
+        state.countsFailed > 0
+      ) {
+        state.phase = `Done — loaded ${state.countsSucceeded}/${state.countsTotal} counts (${state.countsFailed} failed & hidden)`;
       } else {
         state.phase = `Done — ${result.counts.nonFollowers} not following back`;
       }

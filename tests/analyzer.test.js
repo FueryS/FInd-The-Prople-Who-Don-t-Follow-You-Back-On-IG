@@ -7,6 +7,7 @@ const {
   normalizeUsernameSet,
   compareFollowersAndFollowing,
   filterNonFollowers,
+  summarizeFollowerCountStatus,
   formatExportJson,
   formatExportCsv,
   formatExportTxt,
@@ -122,7 +123,13 @@ describe("username-only export formatters", () => {
 });
 
 describe("filterNonFollowers", () => {
-  const nonFollowers = ["big_celeb", "micro_creator", "small_friend", "exact_limit", "unknown_user"];
+  const nonFollowers = [
+    "big_celeb",
+    "micro_creator",
+    "small_friend",
+    "exact_limit",
+    "unknown_user",
+  ];
   const userMeta = {
     big_celeb: { isVerified: true, followerCount: 500000 },
     micro_creator: { isVerified: true, followerCount: 800 },
@@ -161,5 +168,82 @@ describe("filterNonFollowers", () => {
       }),
       ["micro_creator"]
     );
+  });
+
+  it("never includes 54K or null-count accounts when maxFollowers is 9000", () => {
+    const list = ["0x_riq", "null_user", "under_limit", "at_limit"];
+    const meta = {
+      "0x_riq": { isVerified: false, followerCount: 54000 },
+      null_user: { isVerified: false, followerCount: null },
+      under_limit: { isVerified: false, followerCount: 8999 },
+      at_limit: { isVerified: false, followerCount: 9000 },
+    };
+    assert.deepEqual(filterNonFollowers(list, meta, { maxFollowers: 9000 }), [
+      "under_limit",
+    ]);
+  });
+
+  it("summarizes count coverage states: not_loaded, incomplete, lookup_failed, loaded_and_filtered", () => {
+    const list = ["0x_riq", "small_friend", "verified_celeb"];
+
+    assert.equal(
+      summarizeFollowerCountStatus(list, {}, { maxFollowers: null }).stateKind,
+      "none"
+    );
+
+    const notLoaded = summarizeFollowerCountStatus(
+      list,
+      {},
+      { maxFollowers: 9000, countsChecked: 0, countsSucceeded: 0, countsFailed: 0 }
+    );
+    assert.equal(notLoaded.stateKind, "not_loaded");
+    assert.equal(notLoaded.missingCount, 3);
+
+    const allFailed = summarizeFollowerCountStatus(
+      list,
+      {},
+      { maxFollowers: 9000, countsChecked: 3, countsSucceeded: 0, countsFailed: 3 }
+    );
+    assert.equal(allFailed.stateKind, "lookup_failed");
+    assert.equal(allFailed.allFailed, true);
+
+    const partialFailed = summarizeFollowerCountStatus(
+      list,
+      {
+        small_friend: { isVerified: false, followerCount: 300 },
+      },
+      { maxFollowers: 9000, countsChecked: 3, countsSucceeded: 1, countsFailed: 2 }
+    );
+    assert.equal(partialFailed.stateKind, "lookup_failed");
+    assert.equal(partialFailed.allFailed, false);
+    assert.equal(partialFailed.loadedCount, 1);
+    assert.equal(partialFailed.missingCount, 2);
+
+    const incomplete = summarizeFollowerCountStatus(
+      list,
+      {
+        small_friend: { isVerified: false, followerCount: 300 },
+      },
+      { maxFollowers: 9000, countsChecked: 1, countsSucceeded: 1, countsFailed: 0 }
+    );
+    assert.equal(incomplete.stateKind, "incomplete");
+
+    const loadedWithVerifiedExcluded = summarizeFollowerCountStatus(
+      list,
+      {
+        "0x_riq": { isVerified: false, followerCount: 54000 },
+        small_friend: { isVerified: false, followerCount: 300 },
+        verified_celeb: { isVerified: true, followerCount: null },
+      },
+      {
+        maxFollowers: 9000,
+        excludeVerified: true,
+        countsChecked: 2,
+        countsSucceeded: 2,
+        countsFailed: 0,
+      }
+    );
+    assert.equal(loadedWithVerifiedExcluded.stateKind, "loaded_and_filtered");
+    assert.equal(loadedWithVerifiedExcluded.missingCount, 0);
   });
 });

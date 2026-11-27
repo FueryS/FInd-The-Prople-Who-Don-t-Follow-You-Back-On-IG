@@ -160,27 +160,19 @@
     };
   }
 
-  function hasAnyFetchedCounts() {
-    const metaMap = latestState.userMeta || {};
-    return (latestState.nonFollowers || []).some((uname) => {
-      const meta = metaMap[uname];
-      return meta && typeof meta.followerCount === "number";
-    });
-  }
-
-  function hasMissingFollowerCounts() {
+  function getCountStatusSummary() {
     const { maxFollowers, excludeVerified } = getScanOptions();
-    if (maxFollowers === null) {
-      return false;
-    }
-    const metaMap = latestState.userMeta || {};
-    return (latestState.nonFollowers || []).some((uname) => {
-      const meta = metaMap[uname];
-      if (excludeVerified && meta && meta.isVerified === true) {
-        return false;
+    return analyzer.summarizeFollowerCountStatus(
+      latestState.nonFollowers || [],
+      latestState.userMeta || {},
+      {
+        maxFollowers,
+        excludeVerified,
+        countsChecked: latestState.countsChecked,
+        countsSucceeded: latestState.countsSucceeded,
+        countsFailed: latestState.countsFailed,
       }
-      return !meta || typeof meta.followerCount !== "number";
-    });
+    );
   }
 
   function formatCompactCount(count) {
@@ -197,16 +189,12 @@
   }
 
   function getFilteredNonFollowers() {
-    const maxFollowers = getMaxFollowersLimit();
-    const countsAvailable = hasAnyFetchedCounts();
     return analyzer.filterNonFollowers(
       latestState.nonFollowers || [],
       latestState.userMeta || {},
       {
         searchQuery: elements.searchInput.value || "",
-        // Only apply numeric threshold once follower counts have actually been fetched;
-        // otherwise changing the threshold before loading counts would wipe the list.
-        maxFollowers: countsAvailable ? maxFollowers : null,
+        maxFollowers: getMaxFollowersLimit(),
         excludeVerified: Boolean(elements.excludeVerifiedToggle.checked),
       }
     );
@@ -227,23 +215,43 @@
       box.classList.add("is-scanning");
       elements.statusText.textContent =
         latestState.phase || "Scanning your followers & following...";
-    } else if (latestState.status === "completed") {
-      const countsMissingBanner =
-        getMaxFollowersLimit() !== null &&
-        (latestState.nonFollowers || []).length > 0 &&
-        !hasAnyFetchedCounts();
-      if (countsMissingBanner && latestState.countsChecked > 0 && latestState.countsSucceeded === 0) {
+    } else if (
+      latestState.status === "completed" ||
+      (latestState.status === "aborted" &&
+        (latestState.nonFollowers || []).length > 0)
+    ) {
+      const all = latestState.nonFollowers || [];
+      const summary = getCountStatusSummary();
+      const filtered = getFilteredNonFollowers();
+      const suffix = latestState.usedFallback ? " (via dialog fallback)" : "";
+
+      if (latestState.status === "completed" && all.length === 0) {
+        box.classList.add("is-success");
+        elements.statusText.textContent =
+          (latestState.phase || "Scan complete.") + suffix;
+      } else if (summary.stateKind === "not_loaded") {
+        box.classList.add("is-aborted");
+        elements.statusText.textContent = `Follower counts not loaded yet (${summary.missingCount} unchecked). Click "Load counts" to apply Followers < ${summary.maxLimit.toLocaleString()}.`;
+      } else if (summary.stateKind === "incomplete") {
+        box.classList.add("is-aborted");
+        elements.statusText.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} remaining). Click "Load counts" to finish.`;
+      } else if (summary.stateKind === "lookup_failed") {
+        if (summary.allFailed) {
+          box.classList.add("is-error");
+          elements.statusText.textContent = `Follower count lookup failed (${summary.missingCount} failed). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is active.`;
+        } else {
+          box.classList.add("is-aborted");
+          elements.statusText.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} lookup failed & hidden). Showing ${filtered.length} < ${summary.maxLimit.toLocaleString()}.`;
+        }
+      } else if (summary.stateKind === "loaded_and_filtered") {
+        box.classList.add("is-success");
+        elements.statusText.textContent = `Loaded all ${summary.loadedCount} counts — ${filtered.length} of ${summary.totalCount} match Followers < ${summary.maxLimit.toLocaleString()}${suffix}.`;
+      } else if (latestState.status === "aborted") {
         box.classList.add("is-aborted");
         elements.statusText.textContent =
-          latestState.phase ||
-          "Could not fetch follower counts from Instagram (rate-limited or blocked).";
-      } else if (countsMissingBanner) {
-        box.classList.add("is-aborted");
-        elements.statusText.textContent =
-          'Click "Load counts" to apply the Followers < filter.';
+          latestState.phase || "Scan stopped by user.";
       } else {
         box.classList.add("is-success");
-        const suffix = latestState.usedFallback ? " (via dialog fallback)" : "";
         elements.statusText.textContent =
           (latestState.phase || "Scan complete.") + suffix;
       }
@@ -265,16 +273,22 @@
     const all = latestState.nonFollowers || [];
     const filtered = getFilteredNonFollowers();
     const { maxFollowers, excludeVerified } = getScanOptions();
+    const summary = getCountStatusSummary();
     const anyFilterActive =
       Boolean(elements.searchInput.value.trim()) ||
       maxFollowers !== null ||
       excludeVerified;
-    const missingCounts =
-      latestState.status === "completed" &&
+    const canLoadCounts =
+      (latestState.status === "completed" ||
+        latestState.status === "aborted" ||
+        latestState.status === "error") &&
       all.length > 0 &&
-      hasMissingFollowerCounts();
+      maxFollowers !== null &&
+      summary.missingCount > 0;
 
-    elements.fetchCountsBtn.classList.toggle("hidden", !missingCounts);
+    elements.fetchCountsBtn.classList.toggle("hidden", !canLoadCounts);
+    elements.fetchCountsBtn.textContent =
+      summary.stateKind === "lookup_failed" ? "Retry counts" : "Load counts";
     elements.fetchCountsBtn.disabled =
       !isInstagramTab || latestState.status === "scanning";
 
@@ -290,14 +304,25 @@
       if (latestState.status === "completed" && all.length === 0) {
         elements.emptyState.textContent =
           "Everyone you follow follows you back!";
-      } else if (missingCounts) {
-        elements.emptyState.textContent =
-          'Follower counts are not loaded yet. Click "Load Counts" or re-run Scan.';
+      } else if (latestState.status === "scanning" && all.length > 0 && maxFollowers !== null) {
+        elements.emptyState.textContent = `Checking follower counts (${latestState.countsChecked || 0}/${latestState.countsTotal || all.length})...`;
+      } else if (latestState.status === "scanning") {
+        elements.emptyState.textContent = "Collecting lists...";
+      } else if (summary.stateKind === "not_loaded") {
+        elements.emptyState.textContent = `Follower counts are not loaded yet (${summary.missingCount} unchecked). Unverified accounts stay hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Load counts" or clear the limit.`;
+      } else if (summary.stateKind === "incomplete") {
+        elements.emptyState.textContent = `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (${summary.missingCount} remaining; none under ${summary.maxLimit.toLocaleString()} so far). Click "Load counts" or clear the limit.`;
+      } else if (summary.stateKind === "lookup_failed") {
+        elements.emptyState.textContent = summary.allFailed
+          ? `Follower count lookup failed (${summary.missingCount} failed). Unverified accounts remain hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Retry counts" or clear the limit.`
+          : `Loaded ${summary.loadedCount}/${summary.relevantCount} counts (none under ${summary.maxLimit.toLocaleString()}); ${summary.missingCount} lookup failed and stay hidden. Click "Retry counts" or clear the limit.`;
+      } else if (summary.stateKind === "loaded_and_filtered") {
+        elements.emptyState.textContent = elements.searchInput.value.trim()
+          ? `No matching usernames have fewer than ${summary.maxLimit.toLocaleString()} followers.`
+          : `All ${summary.relevantCount} accounts checked have ${summary.maxLimit.toLocaleString()}+ followers (or are excluded).`;
       } else if (all.length > 0) {
         elements.emptyState.textContent =
           "No usernames match your active filters.";
-      } else if (latestState.status === "scanning") {
-        elements.emptyState.textContent = "Collecting lists...";
       } else {
         elements.emptyState.textContent =
           "Click Scan on instagram.com to find accounts that don't follow you back.";

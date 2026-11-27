@@ -135,6 +135,89 @@
     return filtered;
   }
 
+  function summarizeFollowerCountStatus(
+    nonFollowers,
+    userMeta = {},
+    options = {}
+  ) {
+    const {
+      maxFollowers = null,
+      excludeVerified = false,
+      countsChecked = 0,
+      countsSucceeded = 0,
+      countsFailed = 0,
+    } = options || {};
+
+    let maxLimit = null;
+    if (
+      maxFollowers !== null &&
+      maxFollowers !== undefined &&
+      String(maxFollowers).trim() !== ""
+    ) {
+      const parsed = Number(maxFollowers);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        maxLimit = Math.floor(parsed);
+      }
+    }
+
+    const list = Array.isArray(nonFollowers) ? nonFollowers : [];
+    const metaMap = userMeta && typeof userMeta === "object" ? userMeta : {};
+
+    let relevantCount = 0;
+    let loadedCount = 0;
+    for (const uname of list) {
+      if (typeof uname !== "string" || !uname) {
+        continue;
+      }
+      const meta = metaMap[uname] || null;
+      if (excludeVerified && meta && meta.isVerified === true) {
+        continue;
+      }
+      relevantCount += 1;
+      if (
+        meta &&
+        typeof meta.followerCount === "number" &&
+        Number.isFinite(meta.followerCount)
+      ) {
+        loadedCount += 1;
+      }
+    }
+
+    const missingCount = Math.max(0, relevantCount - loadedCount);
+    const checked = Number.isFinite(Number(countsChecked))
+      ? Math.max(0, Number(countsChecked))
+      : 0;
+    const succeeded = Number.isFinite(Number(countsSucceeded))
+      ? Math.max(0, Number(countsSucceeded))
+      : 0;
+    const failed = Number.isFinite(Number(countsFailed))
+      ? Math.max(0, Number(countsFailed))
+      : 0;
+
+    let stateKind = "none";
+    if (maxLimit !== null && list.length > 0) {
+      if (missingCount === 0) {
+        stateKind = "loaded_and_filtered";
+      } else if (failed > 0) {
+        stateKind = "lookup_failed";
+      } else if (checked === 0 && succeeded === 0) {
+        stateKind = "not_loaded";
+      } else {
+        stateKind = "incomplete";
+      }
+    }
+
+    return {
+      maxLimit,
+      totalCount: list.length,
+      relevantCount,
+      loadedCount,
+      missingCount,
+      allFailed: stateKind === "lookup_failed" && loadedCount === 0,
+      stateKind,
+    };
+  }
+
   function escapeCsvCell(value) {
     const str = String(value ?? "");
     const safe = /^[=+\-@\t\r]/.test(str) ? "'" + str : str;
@@ -185,6 +268,7 @@
     normalizeUsernameSet,
     compareFollowersAndFollowing,
     filterNonFollowers,
+    summarizeFollowerCountStatus,
     formatExportJson,
     formatExportCsv,
     formatExportTxt,

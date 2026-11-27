@@ -13,6 +13,8 @@ const {
   extractUsernamesFromApiPayload,
   extractUserIdsFromApiPayload,
   extractProfileCountsFromWebInfoPayload,
+  parseCompactFollowerCount,
+  extractProfileCountsFromHtml,
   extractOwnUsernameFromNavElement,
   extractOwnUsernameFromNavHtml,
 } = require("../extension/lib/extractor.js");
@@ -223,15 +225,133 @@ describe("extractUsernamesFromApiPayload", () => {
       extractUserIdsFromApiPayload({
         users: [
           { pk: "12345", username: "Alice_One" },
+          { pk_id: "54321", username: "0x_riq" },
           { id: 67890, username: "bob.two" },
           { pk: "bad", username: "invalid_pk" },
         ],
       }),
       {
         alice_one: "12345",
+        "0x_riq": "54321",
         "bob.two": "67890",
       }
     );
+
+    assert.deepEqual(
+      extractUserIdsFromApiPayload({
+        data: {
+          user: {
+            edge_follow: {
+              edges: [{ node: { id: "998877", username: "Graph_User" } }],
+            },
+          },
+        },
+      }),
+      { graph_user: "998877" }
+    );
+
+    assert.deepEqual(
+      extractProfileCountsFromWebInfoPayload(
+        {
+          data: {
+            xdt_api__v1__users__web_profile_info: {
+              user: {
+                username: "0x_Riq",
+                is_verified: false,
+                edge_followed_by: { count: 54321 },
+              },
+            },
+          },
+        },
+        "0x_riq"
+      ),
+      {
+        username: "0x_riq",
+        followerCount: 54321,
+        isVerified: false,
+      }
+    );
+
+    // Reject missing username when expectedUsername is specified
+    assert.equal(
+      extractProfileCountsFromWebInfoPayload(
+        {
+          data: {
+            user: {
+              edge_followed_by: { count: 10 },
+            },
+          },
+        },
+        "0x_riq"
+      ),
+      null
+    );
+  });
+});
+
+describe("parseCompactFollowerCount and extractProfileCountsFromHtml", () => {
+  it("parses compact and locale-formatted follower counts accurately", () => {
+    assert.equal(parseCompactFollowerCount("54K"), 54000);
+    assert.equal(parseCompactFollowerCount("54.3K"), 54300);
+    assert.equal(parseCompactFollowerCount("54,3K"), 54300);
+    assert.equal(parseCompactFollowerCount("1.2M"), 1200000);
+    assert.equal(parseCompactFollowerCount("1,25M"), 1250000);
+    assert.equal(parseCompactFollowerCount("2B"), 2000000000);
+    assert.equal(parseCompactFollowerCount("54,321"), 54321);
+    assert.equal(parseCompactFollowerCount("1.234"), 1234);
+    assert.equal(parseCompactFollowerCount("1\u00a0234"), 1234);
+    assert.equal(parseCompactFollowerCount("0"), 0);
+    assert.equal(parseCompactFollowerCount(""), null);
+    assert.equal(parseCompactFollowerCount("-10"), null);
+    assert.equal(parseCompactFollowerCount("abc"), null);
+  });
+
+  it("extracts exact followerCount from embedded SSR JSON script matching expectedUsername", () => {
+    const html = `
+      <html>
+        <head><title>Instagram</title></head>
+        <body>
+          <script type="application/json">{"viewer":{"username":"my_own","follower_count":100}}</script>
+          <script type="application/json" data-sjs>
+            {"require":[["RelayPrefetched",{"data":{"xdt_api__v1__users__web_profile_info":{"user":{"username":"0x_riq","is_verified":false,"edge_followed_by":{"count":54321},"biography":"ignored"}}}}]]}
+          </script>
+        </body>
+      </html>
+    `;
+    assert.deepEqual(extractProfileCountsFromHtml(html, "0x_riq"), {
+      username: "0x_riq",
+      followerCount: 54321,
+      isVerified: false,
+    });
+    assert.equal(extractProfileCountsFromHtml(html, "someone_else"), null);
+  });
+
+  it("extracts followerCount from meta description / og:description when confirmed", () => {
+    const html = `
+      <html>
+        <head>
+          <link rel="canonical" href="https://www.instagram.com/0x_riq/" />
+          <meta content="54K Followers, 412 Following, 89 Posts - See Instagram photos and videos from Riq (@0x_riq)" name="description" />
+        </head>
+      </html>
+    `;
+    assert.deepEqual(extractProfileCountsFromHtml(html, "0x_riq"), {
+      username: "0x_riq",
+      followerCount: 54000,
+      isVerified: null,
+    });
+
+    // Reject login/generic page or mismatched user
+    assert.equal(extractProfileCountsFromHtml(html, "other_user"), null);
+    const loginHtml = `
+      <html>
+        <head>
+          <title>Instagram</title>
+          <meta name="description" content="Create an account or log in to Instagram." />
+        </head>
+      </html>
+    `;
+    assert.equal(extractProfileCountsFromHtml(loginHtml, "0x_riq"), null);
   });
 });
 
