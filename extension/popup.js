@@ -53,9 +53,41 @@
     },
     countsChecked: 0,
     countsTotal: 0,
+    countsSucceeded: 0,
+    countsFailed: 0,
     usedFallback: false,
     error: null,
   };
+
+  function loadSavedPreferences() {
+    try {
+      const savedMax = localStorage.getItem("instaScraper_maxFollowers");
+      if (savedMax !== null) {
+        elements.maxFollowersInput.value = savedMax;
+      }
+      const savedVerified = localStorage.getItem("instaScraper_excludeVerified");
+      if (savedVerified !== null) {
+        elements.excludeVerifiedToggle.checked = savedVerified === "true";
+      }
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  function savePreferences() {
+    try {
+      localStorage.setItem(
+        "instaScraper_maxFollowers",
+        (elements.maxFollowersInput.value || "").trim()
+      );
+      localStorage.setItem(
+        "instaScraper_excludeVerified",
+        String(Boolean(elements.excludeVerifiedToggle.checked))
+      );
+    } catch {
+      // Ignore storage failures.
+    }
+  }
 
   function isAllowedInstagramTabUrl(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl) {
@@ -128,6 +160,14 @@
     };
   }
 
+  function hasAnyFetchedCounts() {
+    const metaMap = latestState.userMeta || {};
+    return (latestState.nonFollowers || []).some((uname) => {
+      const meta = metaMap[uname];
+      return meta && typeof meta.followerCount === "number";
+    });
+  }
+
   function hasMissingFollowerCounts() {
     const { maxFollowers, excludeVerified } = getScanOptions();
     if (maxFollowers === null) {
@@ -157,12 +197,16 @@
   }
 
   function getFilteredNonFollowers() {
+    const maxFollowers = getMaxFollowersLimit();
+    const countsAvailable = hasAnyFetchedCounts();
     return analyzer.filterNonFollowers(
       latestState.nonFollowers || [],
       latestState.userMeta || {},
       {
         searchQuery: elements.searchInput.value || "",
-        maxFollowers: getMaxFollowersLimit(),
+        // Only apply numeric threshold once follower counts have actually been fetched;
+        // otherwise changing the threshold before loading counts would wipe the list.
+        maxFollowers: countsAvailable ? maxFollowers : null,
         excludeVerified: Boolean(elements.excludeVerifiedToggle.checked),
       }
     );
@@ -184,10 +228,25 @@
       elements.statusText.textContent =
         latestState.phase || "Scanning your followers & following...";
     } else if (latestState.status === "completed") {
-      box.classList.add("is-success");
-      const suffix = latestState.usedFallback ? " (via dialog fallback)" : "";
-      elements.statusText.textContent =
-        (latestState.phase || "Scan complete.") + suffix;
+      const countsMissingBanner =
+        getMaxFollowersLimit() !== null &&
+        (latestState.nonFollowers || []).length > 0 &&
+        !hasAnyFetchedCounts();
+      if (countsMissingBanner && latestState.countsChecked > 0 && latestState.countsSucceeded === 0) {
+        box.classList.add("is-aborted");
+        elements.statusText.textContent =
+          latestState.phase ||
+          "Could not fetch follower counts from Instagram (rate-limited or blocked).";
+      } else if (countsMissingBanner) {
+        box.classList.add("is-aborted");
+        elements.statusText.textContent =
+          'Click "Load counts" to apply the Followers < filter.';
+      } else {
+        box.classList.add("is-success");
+        const suffix = latestState.usedFallback ? " (via dialog fallback)" : "";
+        elements.statusText.textContent =
+          (latestState.phase || "Scan complete.") + suffix;
+      }
     } else if (latestState.status === "aborted") {
       box.classList.add("is-aborted");
       elements.statusText.textContent =
@@ -456,10 +515,12 @@
   });
 
   elements.maxFollowersInput.addEventListener("input", () => {
+    savePreferences();
     render();
   });
 
   elements.excludeVerifiedToggle.addEventListener("change", () => {
+    savePreferences();
     render();
   });
 
@@ -617,6 +678,7 @@
     });
   }
 
+  loadSavedPreferences();
   setupTooltips();
   void init();
 })();

@@ -28,6 +28,7 @@
   const {
     extractUsernameFromHref,
     extractUserMetaFromApiPayload,
+    extractUserIdsFromApiPayload,
     extractUsernamesFromDialogElement,
     extractProfileCountsFromWebInfoPayload,
     extractOwnUsernameFromNavElement,
@@ -49,6 +50,7 @@
   }
 
   let activeAbortController = null;
+  let userPkMap = {};
 
   const state = {
     status: "idle", // idle | scanning | completed | aborted | error
@@ -69,6 +71,8 @@
     },
     countsChecked: 0,
     countsTotal: 0,
+    countsSucceeded: 0,
+    countsFailed: 0,
     usedFallback: false,
     error: null,
   };
@@ -126,6 +130,8 @@
       counts: { ...state.counts },
       countsChecked: state.countsChecked,
       countsTotal: state.countsTotal,
+      countsSucceeded: state.countsSucceeded,
+      countsFailed: state.countsFailed,
       usedFallback: state.usedFallback,
       error: state.error,
     };
@@ -320,6 +326,7 @@
           ownUsername: guard.ownUsername,
         }
       );
+      Object.assign(userPkMap, extractUserIdsFromApiPayload(payload));
       // Drop payload reference promptly.
       payload = null;
 
@@ -625,16 +632,20 @@
     return Math.floor(parsed);
   }
 
-  async function fetchSingleProfileCount(guard, username, csrfToken, signal) {
-    const url = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
-      username
-    )}`;
+  async function fetchCountFromEndpoint(
+    guard,
+    url,
+    expectedUsername,
+    csrfToken,
+    signal
+  ) {
     guard.validateProfileCountApiUrl(url);
 
     const headers = {
-      Accept: "application/json",
+      Accept: "*/*",
       "X-Requested-With": "XMLHttpRequest",
       "X-IG-App-ID": "936619743392459",
+      "X-ASBD-ID": "198387",
     };
     if (csrfToken) {
       headers["X-CSRFToken"] = csrfToken;
@@ -648,7 +659,7 @@
     });
 
     if (response.status === 429) {
-      state.phase = `Rate limited checking @${username}; waiting politely...`;
+      state.phase = `Rate limited checking @${expectedUsername}; waiting politely...`;
       broadcastProgress();
       await sleepAbortable(5000, signal);
       response = await fetch(url, {
@@ -666,24 +677,66 @@
     }
 
     if (!response.ok) {
-      return null;
+      return { ok: false, status: response.status, counts: null };
     }
 
     const contentType = (response.headers.get("content-type") || "").toLowerCase();
     if (!contentType.includes("json")) {
-      return null;
+      return { ok: false, status: response.status, counts: null };
     }
 
     let payload;
     try {
       payload = await response.json();
     } catch {
-      return null;
+      return { ok: false, status: response.status, counts: null };
     }
 
-    const counts = extractProfileCountsFromWebInfoPayload(payload, username);
+    const counts = extractProfileCountsFromWebInfoPayload(
+      payload,
+      expectedUsername
+    );
     payload = null;
-    return counts;
+    if (!counts || typeof counts.followerCount !== "number") {
+      return { ok: false, status: response.status, counts };
+    }
+    return { ok: true, status: response.status, counts };
+  }
+
+  async function fetchSingleProfileCount(guard, username, csrfToken, signal) {
+    const webInfoUrl = `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
+      username
+    )}`;
+    const primary = await fetchCountFromEndpoint(
+      guard,
+      webInfoUrl,
+      username,
+      csrfToken,
+      signal
+    );
+    if (primary.ok && primary.counts) {
+      return primary.counts;
+    }
+
+    const pk = userPkMap[username];
+    if (pk && /^[0-9]+$/.test(pk)) {
+      const userInfoUrl = `https://www.instagram.com/api/v1/users/${pk}/info/`;
+      const fallback = await fetchCountFromEndpoint(
+        guard,
+        userInfoUrl,
+        username,
+        csrfToken,
+        signal
+      );
+      if (fallback.ok && fallback.counts) {
+        return fallback.counts;
+      }
+      if (fallback.counts && !primary.counts) {
+        return fallback.counts;
+      }
+    }
+
+    return primary.counts;
   }
 
   async function enrichFollowerCounts(
@@ -707,6 +760,8 @@
 
     state.countsChecked = 0;
     state.countsTotal = pending.length;
+    state.countsSucceeded = 0;
+    state.countsFailed = 0;
 
     if (pending.length === 0) {
       return;
@@ -728,13 +783,24 @@
         csrfToken,
         signal
       );
-      if (info) {
+      if (info && typeof info.followerCount === "number") {
+        state.countsSucceeded += 1;
         mergeUserMeta(state.userMeta, {
           [uname]: {
             isVerified: info.isVerified,
             followerCount: info.followerCount,
           },
         });
+      } else {
+        state.countsFailed += 1;
+        if (info) {
+          mergeUserMeta(state.userMeta, {
+            [uname]: {
+              isVerified: info.isVerified,
+              followerCount: null,
+            },
+          });
+        }
       }
       state.countsChecked = idx + 1;
       broadcastProgress();
@@ -765,6 +831,7 @@
     state.mutuals = [];
     state.fans = [];
     state.userMeta = {};
+    userPkMap = {};
     state.counts = {
       following: 0,
       followers: 0,
@@ -774,6 +841,8 @@
     };
     state.countsChecked = 0;
     state.countsTotal = 0;
+    state.countsSucceeded = 0;
+    state.countsFailed = 0;
     state.usedFallback = false;
     state.error = null;
     broadcastProgress();
@@ -859,7 +928,16 @@
       }
 
       state.status = "completed";
-      state.phase = `Done — ${result.counts.nonFollowers} not following back`;
+      if (
+        maxFollowers !== null &&
+        state.countsChecked > 0 &&
+        state.countsSucceeded === 0
+      ) {
+        state.phase =
+          "Done — Instagram blocked follower count lookups (showing list without count filter).";
+      } else {
+        state.phase = `Done — ${result.counts.nonFollowers} not following back`;
+      }
       state.error = null;
       broadcastProgress();
     } catch (err) {
@@ -921,7 +999,12 @@
       );
 
       state.status = "completed";
-      state.phase = `Done — ${state.counts.nonFollowers} not following back`;
+      if (state.countsChecked > 0 && state.countsSucceeded === 0) {
+        state.phase =
+          "Instagram blocked follower count lookups right now; try again later.";
+      } else {
+        state.phase = `Done — loaded counts for ${state.countsSucceeded}/${state.countsTotal} accounts`;
+      }
       state.error = null;
       broadcastProgress();
     } catch (err) {

@@ -280,8 +280,14 @@ describe("Cookie and user-record privacy guards", () => {
     assert.equal(enabledGuard.isAllowedProfileCountApiUrl(url), true);
     assert.equal(enabledGuard.validateProfileCountApiUrl(url), url);
 
+    const userInfoUrl = "https://www.instagram.com/api/v1/users/987654321/info/";
+    assert.equal(disabledGuard.isAllowedProfileCountApiUrl(userInfoUrl), false);
+    assert.equal(enabledGuard.isAllowedProfileCountApiUrl(userInfoUrl), true);
+    assert.equal(enabledGuard.validateProfileCountApiUrl(userInfoUrl), userInfoUrl);
+
     for (const bad of [
-      "https://www.instagram.com/api/v1/users/555000111/info/",
+      "https://www.instagram.com/api/v1/users/555000111/info/?extra=1",
+      "https://www.instagram.com/api/v1/users/notnumeric/info/",
       "https://www.instagram.com/api/v1/users/web_profile_info/?username=bob_1&extra=1",
       "https://www.instagram.com/api/v1/users/web_profile_info/?username=direct",
       "https://www.instagram.com/api/v1/users/web_profile_info/",

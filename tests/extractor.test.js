@@ -11,6 +11,7 @@ const {
   extractUsernamesFromDomEntries,
   extractUserMetaFromApiPayload,
   extractUsernamesFromApiPayload,
+  extractUserIdsFromApiPayload,
   extractProfileCountsFromWebInfoPayload,
   extractOwnUsernameFromNavElement,
   extractOwnUsernameFromNavHtml,
@@ -198,6 +199,38 @@ describe("extractUsernamesFromApiPayload", () => {
     assert.equal(
       extractProfileCountsFromWebInfoPayload(webInfo, "someone_else"),
       null
+    );
+
+    assert.deepEqual(
+      extractProfileCountsFromWebInfoPayload(
+        {
+          user: {
+            username: "Small_User",
+            is_verified: true,
+            follower_count: 950,
+          },
+        },
+        "small_user"
+      ),
+      {
+        username: "small_user",
+        followerCount: 950,
+        isVerified: true,
+      }
+    );
+
+    assert.deepEqual(
+      extractUserIdsFromApiPayload({
+        users: [
+          { pk: "12345", username: "Alice_One" },
+          { id: 67890, username: "bob.two" },
+          { pk: "bad", username: "invalid_pk" },
+        ],
+      }),
+      {
+        alice_one: "12345",
+        "bob.two": "67890",
+      }
     );
   });
 });

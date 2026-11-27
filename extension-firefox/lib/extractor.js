@@ -441,11 +441,41 @@
     return { usernames, nextMaxId };
   }
 
+  function extractUserIdsFromApiPayload(payload) {
+    const ids = {};
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return ids;
+    }
+    if (Array.isArray(payload.users)) {
+      for (const user of payload.users) {
+        if (!user || typeof user !== "object") {
+          continue;
+        }
+        const uname = user.username;
+        const pk = user.pk ?? user.id;
+        if (
+          typeof uname === "string" &&
+          isValidUsername(uname) &&
+          pk !== undefined &&
+          pk !== null &&
+          /^[0-9]+$/.test(String(pk).trim())
+        ) {
+          ids[normalizeUsername(uname)] = String(pk).trim();
+        }
+      }
+    }
+    return ids;
+  }
+
   function extractProfileCountsFromWebInfoPayload(
     payload,
     expectedUsername = null
   ) {
-    const userObj = payload && payload.data && payload.data.user;
+    const userObj =
+      (payload && payload.data && payload.data.user) ||
+      (payload && payload.graphql && payload.graphql.user) ||
+      (payload && payload.user) ||
+      null;
     if (!userObj || typeof userObj !== "object") {
       return null;
     }
@@ -552,6 +582,7 @@
     extractUsernamesFromDomEntries,
     extractUserMetaFromApiPayload,
     extractUsernamesFromApiPayload,
+    extractUserIdsFromApiPayload,
     extractProfileCountsFromWebInfoPayload,
     extractOwnUsernameFromNavElement,
     extractOwnUsernameFromNavHtml,

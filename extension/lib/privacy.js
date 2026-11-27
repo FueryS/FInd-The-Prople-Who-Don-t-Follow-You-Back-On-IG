@@ -134,6 +134,7 @@
   const NUMERIC_ID_RE = /^[0-9]+$/;
   const FRIENDSHIPS_API_RE =
     /^\/api\/v1\/friendships\/([0-9]+)\/(followers|following)\/?$/;
+  const USER_INFO_API_RE = /^\/api\/v1\/users\/([0-9]+)\/info\/?$/;
   const OWN_PROFILE_PATH_RE =
     /^\/([a-z0-9._]{1,30})(?:\/(followers|following))?\/?$/;
 
@@ -491,27 +492,37 @@
           `Blocked non-Instagram profile count API URL: ${url}`
         );
       }
-      if (normPath.toLowerCase() !== PROFILE_COUNT_API_PATH) {
-        throw new PrivacyViolationError(
-          `Blocked profile API endpoint outside web_profile_info: ${url}`
-        );
+      const lowerPath = normPath.toLowerCase();
+      if (lowerPath === PROFILE_COUNT_API_PATH) {
+        const keys = Array.from(parsed.searchParams.keys());
+        if (keys.length !== 1 || keys[0] !== "username") {
+          throw new PrivacyViolationError(
+            `Blocked unexpected query parameters on web_profile_info: ${url}`
+          );
+        }
+
+        const targetUsername = parsed.searchParams.get("username") || "";
+        if (!isValidUsername(targetUsername)) {
+          throw new PrivacyViolationError(
+            `Blocked invalid or reserved username in web_profile_info: ${targetUsername}`
+          );
+        }
+        return url;
       }
 
-      const keys = Array.from(parsed.searchParams.keys());
-      if (keys.length !== 1 || keys[0] !== "username") {
-        throw new PrivacyViolationError(
-          `Blocked unexpected query parameters on web_profile_info: ${url}`
-        );
+      if (USER_INFO_API_RE.test(lowerPath)) {
+        const keys = Array.from(parsed.searchParams.keys());
+        if (keys.length > 0) {
+          throw new PrivacyViolationError(
+            `Blocked unexpected query parameters on users info API: ${url}`
+          );
+        }
+        return url;
       }
 
-      const targetUsername = parsed.searchParams.get("username") || "";
-      if (!isValidUsername(targetUsername)) {
-        throw new PrivacyViolationError(
-          `Blocked invalid or reserved username in web_profile_info: ${targetUsername}`
-        );
-      }
-
-      return url;
+      throw new PrivacyViolationError(
+        `Blocked profile API endpoint outside web_profile_info or users info: ${url}`
+      );
     }
 
     isAllowedProfileCountApiUrl(url) {
