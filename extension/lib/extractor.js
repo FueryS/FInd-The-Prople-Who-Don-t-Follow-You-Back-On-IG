@@ -710,7 +710,7 @@
     const identityTexts = [];
     const canonicalUsernames = [];
 
-    const metaRe = /<meta\b([^>]+)>/gi;
+    const metaRe = /<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
     let metaMatch;
     while ((metaMatch = metaRe.exec(html)) !== null) {
       const attrs = metaMatch[1] || "";
@@ -733,7 +733,7 @@
       }
     }
 
-    const linkRe = /<link\b([^>]+)>/gi;
+    const linkRe = /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
     let linkMatch;
     while ((linkMatch = linkRe.exec(html)) !== null) {
       const attrs = linkMatch[1] || "";

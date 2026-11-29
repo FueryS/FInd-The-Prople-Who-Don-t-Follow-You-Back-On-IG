@@ -352,6 +352,21 @@ describe("parseCompactFollowerCount and extractProfileCountsFromHtml", () => {
       </html>
     `;
     assert.equal(extractProfileCountsFromHtml(loginHtml, "0x_riq"), null);
+
+    // Tolerate '>' characters inside quoted bio attributes before name="description"
+    const arrowBioHtml = `
+      <html>
+        <head>
+          <link rel="canonical" href="https://www.instagram.com/arrow_bio/" />
+          <meta content="1.1K Followers, 200 Following, 5 Posts - Bio CS -> AI (@arrow_bio)" name="description" />
+        </head>
+      </html>
+    `;
+    assert.deepEqual(extractProfileCountsFromHtml(arrowBioHtml, "arrow_bio"), {
+      username: "arrow_bio",
+      followerCount: 1100,
+      isVerified: null,
+    });
   });
 });
 

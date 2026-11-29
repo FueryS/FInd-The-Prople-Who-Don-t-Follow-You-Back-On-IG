@@ -724,4 +724,88 @@ describe("content.js multi-tier follower count fetching & ScopeGuard", () => {
     // After 2 consecutive web_profile_info failures with 0 successes, remaining accounts skip web_profile_info
     assert.equal(webInfoCalls, 2);
   });
+
+  it("retries transient empty-shell HTML responses so low-follower accounts are not missed on first 10K scan", async () => {
+    const htmlAttempts = new Map();
+    const fetchImpl = async (url, opts) => {
+      if (url.includes("/friendships/1001/followers/")) {
+        return {
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({ users: [], next_max_id: null }),
+        };
+      }
+      if (url.includes("/friendships/1001/following/")) {
+        return {
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            users: [
+              { pk: "10", username: "acc_9k", is_verified: false },
+              { pk: "11", username: "acc_1k", is_verified: false },
+            ],
+            next_max_id: null,
+          }),
+        };
+      }
+      if (url.includes("/api/v1/users/")) {
+        return { ok: false, status: 404, type: "basic", headers: new Map() };
+      }
+      const match = /^https:\/\/www\.instagram\.com\/([a-z0-9._]+)\/$/.exec(url);
+      if (match) {
+        const uname = match[1];
+        const key = `${uname}:${opts.credentials}`;
+        const attempt = (htmlAttempts.get(key) || 0) + 1;
+        htmlAttempts.set(key, attempt);
+
+        if (uname === "acc_1k" && opts.credentials === "omit" && attempt === 1) {
+          // Transient empty SPA shell on first omit attempt
+          return {
+            ok: true,
+            status: 200,
+            type: "basic",
+            headers: new Map([["content-type", "text/html"]]),
+            text: async () => "<html><head><title>Instagram</title></head></html>",
+          };
+        }
+        if (opts.credentials === "include") {
+          return {
+            ok: true,
+            status: 200,
+            type: "basic",
+            headers: new Map([["content-type", "text/html"]]),
+            text: async () => "<html><head><title>Instagram</title></head></html>",
+          };
+        }
+        const countStr = uname === "acc_9k" ? "9.1K" : "1.1K";
+        return {
+          ok: true,
+          status: 200,
+          type: "basic",
+          headers: new Map([["content-type", "text/html"]]),
+          text: async () =>
+            `<html><head><link rel="canonical" href="https://www.instagram.com/${uname}/"><meta name="description" content="${countStr} Followers, 10 Following, 1 Posts - (@${uname})"></head></html>`,
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const harness = loadContentHarness({ fetchImpl });
+    harness.sendMessage({
+      type: "START_SCAN",
+      options: { maxFollowers: 10000, excludeVerified: false },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const finalState = harness.sendMessage({ type: "GET_STATE" }).state;
+    assert.equal(finalState.status, "completed");
+    assert.equal(finalState.countsSucceeded, 2);
+    assert.equal(finalState.countsFailed, 0);
+    assert.equal(finalState.userMeta.acc_9k.followerCount, 9100);
+    assert.equal(finalState.userMeta.acc_1k.followerCount, 1100);
+  });
 });

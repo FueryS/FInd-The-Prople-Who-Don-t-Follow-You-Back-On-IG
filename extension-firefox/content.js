@@ -910,7 +910,13 @@
     };
 
     if (!endpointState || !endpointState.skipAnonHtml) {
-      const anon = await tryHtmlFetch("omit");
+      let anon = await tryHtmlFetch("omit");
+      if (!anon.ok && anon.reason === "omit:no-count-in-html") {
+        // Instagram's edge occasionally serves an empty SPA shell for omit requests;
+        // pause briefly and retry once before falling back.
+        await sleepAbortable(1200, signal);
+        anon = await tryHtmlFetch("omit");
+      }
       if (anon.ok && anon.counts) {
         if (endpointState) {
           endpointState.anonHtmlFailures = 0;
@@ -920,7 +926,7 @@
       }
       if (endpointState && !endpointState.anonHtmlSucceeded && anon.redirected) {
         endpointState.anonHtmlFailures += 1;
-        if (endpointState.anonHtmlFailures >= 3) {
+        if (endpointState.anonHtmlFailures >= 6) {
           endpointState.skipAnonHtml = true;
         }
       }
@@ -1123,6 +1129,8 @@
       lastReason: null,
     };
 
+    const retryQueue = [];
+
     for (let idx = 0; idx < pending.length; idx += 1) {
       if (signal.aborted) {
         throw new DOMException("Aborted", "AbortError");
@@ -1148,6 +1156,7 @@
         });
       } else {
         state.countsFailed += 1;
+        retryQueue.push(uname);
         if (info) {
           mergeUserMeta(state.userMeta, {
             [uname]: {
@@ -1174,6 +1183,45 @@
 
       if (idx + 1 < pending.length) {
         await sleepAbortable(randomDelayMs(500, 950), signal);
+      }
+    }
+
+    // Auto-retry transient per-account misses once when lookups are generally working.
+    if (retryQueue.length > 0 && state.countsSucceeded > 0 && !signal.aborted) {
+      await sleepAbortable(1500, signal);
+      endpointState.skipAnonHtml = false;
+      endpointState.consecutiveRateLimits = 0;
+
+      for (let idx = 0; idx < retryQueue.length; idx += 1) {
+        if (signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const uname = retryQueue[idx];
+        state.phase = `Retrying missed follower counts (${idx + 1}/${retryQueue.length})...`;
+        broadcastProgress();
+
+        const info = await fetchSingleProfileCount(
+          guard,
+          uname,
+          csrfToken,
+          signal,
+          endpointState
+        );
+        if (info && typeof info.followerCount === "number") {
+          state.countsSucceeded += 1;
+          state.countsFailed = Math.max(0, state.countsFailed - 1);
+          mergeUserMeta(state.userMeta, {
+            [uname]: {
+              isVerified: info.isVerified,
+              followerCount: info.followerCount,
+            },
+          });
+          broadcastProgress();
+        }
+
+        if (idx + 1 < retryQueue.length) {
+          await sleepAbortable(randomDelayMs(800, 1400), signal);
+        }
       }
     }
   }
