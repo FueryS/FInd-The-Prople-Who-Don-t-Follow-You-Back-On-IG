@@ -183,6 +183,37 @@
       </footer>
     </div>
 
+    <div
+      id="firstLaunchModal"
+      class="notice-overlay hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="noticeTitle"
+    >
+      <div class="notice-card">
+        <div class="notice-header">
+          <img src="icons/icon48.png" alt="InstaScraper" class="notice-icon" />
+          <h2 id="noticeTitle" class="notice-title">Before you start</h2>
+        </div>
+        <p class="notice-body">
+          Writing this in 30-11-2026: The deactivated accounts that you follow
+          will not be shown in the scrape results nor will they be shown by
+          manual searching through your following list or searching using the
+          search feature of Instagram, but they will be counted by Instagram in
+          your following count. It's an Instagram bug that has been around for
+          more than 3 years so there's nothing we can do about that other than
+          hoping Instagram fixes the bug.
+        </p>
+        <p class="notice-report">
+          In the meantime you can report the bug to Instagram by opening
+          <strong>Instagram → Profile → Menu (☰) → Help → Report a problem</strong>.
+        </p>
+        <button id="understandBtn" class="btn btn-primary notice-btn" type="button">
+          I understand
+        </button>
+      </div>
+    </div>
+
     <div id="appTooltip" class="app-tooltip hidden" role="tooltip"></div>
 
     <script src="lib/privacy.js"></script>

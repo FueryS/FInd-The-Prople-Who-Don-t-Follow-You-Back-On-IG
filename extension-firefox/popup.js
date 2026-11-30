@@ -30,6 +30,8 @@
     exportCsvBtn: document.getElementById("exportCsvBtn"),
     exportTxtBtn: document.getElementById("exportTxtBtn"),
     appTooltip: document.getElementById("appTooltip"),
+    firstLaunchModal: document.getElementById("firstLaunchModal"),
+    understandBtn: document.getElementById("understandBtn"),
   };
 
   let activeTabId = null;
@@ -713,7 +715,36 @@
     });
   }
 
+  function setupFirstLaunchNotice() {
+    const modal = elements.firstLaunchModal;
+    const btn = elements.understandBtn;
+    if (!modal || !btn) {
+      return;
+    }
+    const NOTICE_KEY = "instaScraper_noticeAccepted_v1";
+    let accepted = false;
+    try {
+      accepted = localStorage.getItem(NOTICE_KEY) === "true";
+    } catch {
+      accepted = false;
+    }
+
+    if (!accepted) {
+      modal.classList.remove("hidden");
+    }
+
+    btn.addEventListener("click", () => {
+      try {
+        localStorage.setItem(NOTICE_KEY, "true");
+      } catch {
+        // Ignore storage failures.
+      }
+      modal.classList.add("hidden");
+    });
+  }
+
   loadSavedPreferences();
+  setupFirstLaunchNotice();
   setupTooltips();
   void init();
 })();

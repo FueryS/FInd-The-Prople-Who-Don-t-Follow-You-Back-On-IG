@@ -73,7 +73,11 @@ function createFakeElement(id = "") {
   return el;
 }
 
-function loadPopupHarness({ initialMaxFollowers = "", tabState = null } = {}) {
+function loadPopupHarness({
+  initialMaxFollowers = "",
+  noticeAccepted = true,
+  tabState = null,
+} = {}) {
   const ids = [
     "accountBadge",
     "scanBtn",
@@ -96,16 +100,25 @@ function loadPopupHarness({ initialMaxFollowers = "", tabState = null } = {}) {
     "exportCsvBtn",
     "exportTxtBtn",
     "appTooltip",
+    "firstLaunchModal",
+    "understandBtn",
   ];
 
   const byId = new Map();
   for (const id of ids) {
-    byId.set(id, createFakeElement(id));
+    const el = createFakeElement(id);
+    if (id === "firstLaunchModal") {
+      el.classList.add("hidden");
+    }
+    byId.set(id, el);
   }
 
   const storage = new Map();
   if (initialMaxFollowers !== "") {
     storage.set("instaScraper_maxFollowers", String(initialMaxFollowers));
+  }
+  if (noticeAccepted) {
+    storage.set("instaScraper_noticeAccepted_v1", "true");
   }
 
   let copiedText = null;
@@ -205,6 +218,7 @@ function loadPopupHarness({ initialMaxFollowers = "", tabState = null } = {}) {
 
   return {
     byId,
+    storage,
     downloads,
     getCopiedText: () => copiedText,
     pushState(state) {
@@ -288,6 +302,29 @@ function loadContentHarness({ cookies = "ds_user_id=1001; csrftoken=csrf123", fe
 
   return { sendMessage, emittedStates, sessionData };
 }
+
+describe("popup.js first-launch notice", () => {
+  it("shows first-launch notice until I understand is clicked, then persists acceptance", () => {
+    const first = loadPopupHarness({ noticeAccepted: false });
+    assert.equal(
+      first.byId.get("firstLaunchModal").classList.contains("hidden"),
+      false
+    );
+
+    first.byId.get("understandBtn").click();
+    assert.equal(
+      first.byId.get("firstLaunchModal").classList.contains("hidden"),
+      true
+    );
+    assert.equal(first.storage.get("instaScraper_noticeAccepted_v1"), "true");
+
+    const second = loadPopupHarness({ noticeAccepted: true });
+    assert.equal(
+      second.byId.get("firstLaunchModal").classList.contains("hidden"),
+      true
+    );
+  });
+});
 
 describe("popup.js follower limit enforcement and count states", () => {
   it("never shows, copies, or exports 0x_riq when Followers < 9000 and counts are not loaded yet", async () => {
