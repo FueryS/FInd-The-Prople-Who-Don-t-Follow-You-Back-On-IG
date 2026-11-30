@@ -403,7 +403,7 @@
       for (const uname of usernames) {
         collected.add(uname);
       }
-      onProgress(collected.size, page);
+      onProgress(collected.size, page, Array.from(collected));
 
       if (!nextMaxId || nextMaxId === cursor) {
         break;
@@ -618,7 +618,7 @@
         collected.add(uname);
       }
 
-      onProgress(collected.size);
+      onProgress(collected.size, Array.from(collected));
 
       if (collected.size > prevSize) {
         idleRounds = 0;
@@ -684,8 +684,8 @@
       state.usedFallback = true;
       state.phase = `API fallback: scrolling own ${kind} dialog...`;
       broadcastProgress();
-      return await scrapeViaOwnDialog(guard, kind, signal, (count) =>
-        onProgress(count, 0)
+      return await scrapeViaOwnDialog(guard, kind, signal, (count, items) =>
+        onProgress(count, 0, items)
       );
     }
   }
@@ -914,7 +914,7 @@
       if (!anon.ok && anon.reason === "omit:no-count-in-html") {
         // Instagram's edge occasionally serves an empty SPA shell for omit requests;
         // pause briefly and retry once before falling back.
-        await sleepAbortable(1200, signal);
+        await sleepAbortable(800, signal);
         anon = await tryHtmlFetch("omit");
       }
       if (anon.ok && anon.counts) {
@@ -1130,65 +1130,100 @@
     };
 
     const retryQueue = [];
+    let nextIdx = 0;
+    let processedCount = 0;
+    let shouldAbortBatch = false;
+    let throttleDown = false;
+    const workerCount = Math.min(2, pending.length);
 
-    for (let idx = 0; idx < pending.length; idx += 1) {
-      if (signal.aborted) {
-        throw new DOMException("Aborted", "AbortError");
+    async function runWorker(workerId) {
+      if (workerId > 0) {
+        await sleepAbortable(250, signal);
       }
-      const uname = pending[idx];
-      state.phase = `Checking follower counts (${idx + 1}/${pending.length})...`;
-      broadcastProgress();
+      while (!shouldAbortBatch) {
+        if (signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        if (throttleDown && workerId > 0) {
+          return;
+        }
+        if (nextIdx >= pending.length) {
+          return;
+        }
+        const idx = nextIdx;
+        nextIdx += 1;
+        const uname = pending[idx];
 
-      const info = await fetchSingleProfileCount(
-        guard,
-        uname,
-        csrfToken,
-        signal,
-        endpointState
-      );
-      if (info && typeof info.followerCount === "number") {
-        state.countsSucceeded += 1;
-        mergeUserMeta(state.userMeta, {
-          [uname]: {
-            isVerified: info.isVerified,
-            followerCount: info.followerCount,
-          },
-        });
-      } else {
-        state.countsFailed += 1;
-        retryQueue.push(uname);
-        if (info) {
+        state.phase = `Checking follower counts (${processedCount + 1}/${pending.length})...`;
+        broadcastProgress();
+
+        const info = await fetchSingleProfileCount(
+          guard,
+          uname,
+          csrfToken,
+          signal,
+          endpointState
+        );
+        if (info && typeof info.followerCount === "number") {
+          state.countsSucceeded += 1;
           mergeUserMeta(state.userMeta, {
             [uname]: {
               isVerified: info.isVerified,
-              followerCount: null,
+              followerCount: info.followerCount,
             },
           });
+        } else {
+          state.countsFailed += 1;
+          retryQueue.push(uname);
+          if (endpointState.consecutiveRateLimits > 0) {
+            throttleDown = true;
+          }
+          if (info) {
+            mergeUserMeta(state.userMeta, {
+              [uname]: {
+                isVerified: info.isVerified,
+                followerCount: null,
+              },
+            });
+          }
+        }
+        if (endpointState.lastReason) {
+          state.countsDiagnostic = endpointState.lastReason;
+        }
+        processedCount += 1;
+        state.countsChecked = processedCount;
+        broadcastProgress();
+
+        if (
+          endpointState.consecutiveRateLimits >= 5 &&
+          state.countsSucceeded === 0
+        ) {
+          shouldAbortBatch = true;
+          return;
+        }
+
+        if (nextIdx < pending.length) {
+          const delay = throttleDown
+            ? randomDelayMs(750, 1250)
+            : randomDelayMs(350, 650);
+          await sleepAbortable(delay, signal);
         }
       }
-      if (endpointState.lastReason) {
-        state.countsDiagnostic = endpointState.lastReason;
-      }
-      state.countsChecked = idx + 1;
-      broadcastProgress();
+    }
 
-      if (
-        endpointState.consecutiveRateLimits >= 5 &&
-        state.countsSucceeded === 0
-      ) {
-        const remaining = pending.length - (idx + 1);
-        state.countsFailed += remaining;
-        break;
-      }
+    const workers = [];
+    for (let w = 0; w < workerCount; w += 1) {
+      workers.push(runWorker(w));
+    }
+    await Promise.all(workers);
 
-      if (idx + 1 < pending.length) {
-        await sleepAbortable(randomDelayMs(500, 950), signal);
-      }
+    if (shouldAbortBatch && processedCount < pending.length) {
+      state.countsFailed += pending.length - processedCount;
     }
 
     // Auto-retry transient per-account misses once when lookups are generally working.
     if (retryQueue.length > 0 && state.countsSucceeded > 0 && !signal.aborted) {
-      await sleepAbortable(1500, signal);
+      await sleepAbortable(900, signal);
       endpointState.skipAnonHtml = false;
       endpointState.consecutiveRateLimits = 0;
 
@@ -1220,7 +1255,7 @@
         }
 
         if (idx + 1 < retryQueue.length) {
-          await sleepAbortable(randomDelayMs(800, 1400), signal);
+          await sleepAbortable(randomDelayMs(550, 950), signal);
         }
       }
     }
@@ -1312,8 +1347,21 @@
         dsUserId,
         csrfToken,
         signal,
-        (count, page) => {
+        (count, page, partialFollowing) => {
           state.followingCount = count;
+          if (Array.isArray(partialFollowing)) {
+            const partial = compareFollowersAndFollowing(
+              followers,
+              partialFollowing,
+              {
+                ownUsername: guard.ownUsername,
+              }
+            );
+            state.nonFollowers = partial.nonFollowers;
+            state.mutuals = partial.mutuals;
+            state.fans = partial.fans;
+            state.counts = partial.counts;
+          }
           state.phase = page
             ? `Fetching following (page ${page}, ${count} found)...`
             : `Scanning following dialog (${count} found)...`;

@@ -298,22 +298,21 @@
     elements.fetchCountsBtn.disabled =
       !isInstagramTab || latestState.status === "scanning";
 
-    elements.filterCount.textContent =
-      anyFilterActive && all.length > 0
-        ? `${filtered.length}/${all.length}`
-        : String(filtered.length);
+    const isScanning = latestState.status === "scanning";
+
+    elements.filterCount.textContent = isScanning
+      ? `${filtered.length}…`
+      : anyFilterActive && all.length > 0
+      ? `${filtered.length}/${all.length}`
+      : String(filtered.length);
 
     elements.userList.textContent = "";
 
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && !isScanning) {
       elements.emptyState.classList.remove("hidden");
       if (latestState.status === "completed" && all.length === 0) {
         elements.emptyState.textContent =
           "Everyone you follow follows you back!";
-      } else if (latestState.status === "scanning" && all.length > 0 && maxFollowers !== null) {
-        elements.emptyState.textContent = `Checking follower counts (${latestState.countsChecked || 0}/${latestState.countsTotal || all.length})...`;
-      } else if (latestState.status === "scanning") {
-        elements.emptyState.textContent = "Collecting lists...";
       } else if (summary.stateKind === "not_loaded") {
         elements.emptyState.textContent = `Follower counts are not loaded yet (${summary.missingCount} unchecked). Unverified accounts stay hidden while Followers < ${summary.maxLimit.toLocaleString()} is set. Click "Load counts" or clear the limit.`;
       } else if (summary.stateKind === "incomplete") {
@@ -414,6 +413,41 @@
       li.appendChild(actions);
       frag.appendChild(li);
     }
+
+    if (isScanning) {
+      const handleVariants = [
+        "skeleton-handle",
+        "skeleton-handle-wide",
+        "skeleton-handle-short",
+      ];
+      for (let i = 0; i < 3; i += 1) {
+        const skelLi = document.createElement("li");
+        skelLi.className = "user-item skeleton-item";
+        skelLi.setAttribute("aria-hidden", "true");
+
+        const skelGroup = document.createElement("div");
+        skelGroup.className = "user-handle-group";
+        const skelHandle = document.createElement("span");
+        skelHandle.className = `skeleton-bar ${handleVariants[i % handleVariants.length]}`;
+        skelGroup.appendChild(skelHandle);
+
+        const skelActions = document.createElement("div");
+        skelActions.className = "user-actions";
+        if (maxFollowers !== null) {
+          const skelPill = document.createElement("span");
+          skelPill.className = "skeleton-bar skeleton-pill";
+          skelActions.appendChild(skelPill);
+        }
+        const skelLink = document.createElement("span");
+        skelLink.className = "skeleton-bar skeleton-link";
+        skelActions.appendChild(skelLink);
+
+        skelLi.appendChild(skelGroup);
+        skelLi.appendChild(skelActions);
+        frag.appendChild(skelLi);
+      }
+    }
+
     elements.userList.appendChild(frag);
   }
 

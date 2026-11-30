@@ -612,6 +612,61 @@ body::before {
   background: var(--ig-blue-tint);
 }
 
+/* Skeleton Scanning Placeholders */
+.skeleton-item {
+  pointer-events: none;
+}
+
+.skeleton-item:hover {
+  background: transparent;
+}
+
+.skeleton-bar {
+  display: inline-block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--inset) 25%,
+    #e4e4e4 50%,
+    var(--inset) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.3s ease-in-out infinite;
+}
+
+.skeleton-handle {
+  width: 118px;
+}
+
+.skeleton-handle-short {
+  width: 88px;
+}
+
+.skeleton-handle-wide {
+  width: 146px;
+}
+
+.skeleton-pill {
+  width: 34px;
+  height: 16px;
+  border-radius: 999px;
+}
+
+.skeleton-link {
+  width: 44px;
+  height: 14px;
+}
+
+@keyframes skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 /* Segmented Footer Bar */
 .export-bar {
   display: flex;

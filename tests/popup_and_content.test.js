@@ -17,12 +17,21 @@ function createFakeElement(id = "") {
   const classes = new Set();
   const listeners = new Map();
   const attrs = {};
+  let _textContent = "";
   const el = {
     id,
     value: "",
     checked: false,
     disabled: false,
-    textContent: "",
+    get textContent() {
+      return _textContent;
+    },
+    set textContent(val) {
+      _textContent = String(val ?? "");
+      if (_textContent === "") {
+        el.children = [];
+      }
+    },
     href: "",
     target: "",
     rel: "",
@@ -229,7 +238,8 @@ function loadPopupHarness({
     renderedUsernames() {
       return byId
         .get("userList")
-        .children.map((li) => li.children[0].children[0].textContent);
+        .children.filter((li) => !li.className.includes("skeleton-item"))
+        .map((li) => li.children[0].children[0].textContent);
     },
   };
 }
@@ -471,7 +481,44 @@ describe("popup.js follower limit enforcement and count states", () => {
       error: null,
     });
     assert.deepEqual(harness.renderedUsernames(), []);
-    assert.match(harness.byId.get("emptyState").textContent, /Checking follower counts/i);
+    assert.equal(
+      harness.byId.get("emptyState").classList.contains("hidden"),
+      true
+    );
+    assert.equal(harness.byId.get("userList").children.length, 3);
+    assert.equal(
+      harness.byId
+        .get("userList")
+        .children.every((li) => li.className.includes("skeleton-item")),
+      true
+    );
+
+    // Mid-scan progressive streaming: small_friend appears immediately alongside 3 skeleton rows
+    harness.pushState({
+      status: "scanning",
+      phase: "Checking follower counts (1/2)...",
+      ownUsername: "my_user",
+      nonFollowers: ["0x_riq", "small_friend"],
+      mutuals: [],
+      fans: [],
+      userMeta: { small_friend: { isVerified: false, followerCount: 400 } },
+      counts: { following: 2, followers: 0, nonFollowers: 2, mutuals: 0, fans: 0 },
+      countsChecked: 1,
+      countsTotal: 2,
+      countsSucceeded: 1,
+      countsFailed: 0,
+      usedFallback: false,
+      error: null,
+    });
+    assert.equal(harness.byId.get("userList").children.length, 4);
+    assert.equal(
+      harness.byId.get("userList").children[0].children[0].children[0].textContent,
+      "@small_friend"
+    );
+    assert.equal(
+      harness.byId.get("userList").children[1].className.includes("skeleton-item"),
+      true
+    );
 
     harness.pushState({
       status: "error",
